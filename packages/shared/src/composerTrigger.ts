@@ -250,12 +250,36 @@ export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
 }
 
+export type ComposerForkMode = "side" | "fork" | "subtask";
+
+/**
+ * `/side [prompt]` (or its alias `/btw`), `/fork [prompt]` or `/subtask [prompt]` as the whole
+ * message: each forks the thread and sends the prompt there. A bare `/fork` is not one: it is
+ * {@link isForkComposerCommand}'s, which forks without sending, and is plain text where that can't run.
+ */
+export function parseForkComposerCommand(
+  text: string,
+): { mode: ComposerForkMode; prompt: string } | null {
+  const match = /^\/(side|btw(?:[^\S\n]+\/btw)*|fork|subtask)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());
+  if (!match) return null;
+  const name = match[1]!.toLowerCase();
+  const prompt = trimMessageText(match[2] ?? "");
+  if (name === "fork" && prompt === "") return null;
+  return { mode: name === "fork" || name === "subtask" ? name : "side", prompt };
+}
+
 /**
  * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. A `/btw` repeated on the
  * same line counts once: Claude Code refuses a prompt that opens with `/btw` without calling the
  * model. After `/side` it stays in the prompt, where it may name a path such as a `/btw` route.
  */
 export function parseSideChatCommand(text: string): { prompt: string } | null {
-  const match = /^\/(?:side|btw(?:[^\S\n]+\/btw)*)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());
-  return match ? { prompt: trimMessageText(match[1] ?? "") } : null;
+  const command = parseForkComposerCommand(text);
+  return command?.mode === "side" ? { prompt: command.prompt } : null;
+}
+
+/** `/rename [title]` as the whole message; the title is empty when none follows. */
+export function parseRenameComposerCommand(text: string): { title: string } | null {
+  const match = /^\/rename(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+  return match ? { title: (match[1] ?? "").replace(/\s+/g, " ").trim() } : null;
 }

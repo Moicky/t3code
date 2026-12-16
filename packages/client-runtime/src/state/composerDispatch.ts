@@ -1,7 +1,8 @@
 import {
   isClearComposerCommand,
   isForkComposerCommand,
-  parseSideChatCommand,
+  parseForkComposerCommand,
+  parseRenameComposerCommand,
 } from "@t3tools/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { msg } from "gt-i18n";
@@ -76,14 +77,20 @@ export function composerRunsDraftLocally(input: {
   readonly codexFeedback: boolean;
   readonly freshSession: boolean;
   readonly fork: boolean;
+  /** `/fork <message>` and `/subtask`, which run where side chats do. */
+  readonly forkPrompt?: boolean;
+  readonly rename?: boolean;
 }): boolean {
-  if (input.sideChat && parseSideChatCommand(input.text) !== null) return true;
+  const fork = parseForkComposerCommand(input.text);
+  if (fork !== null && (fork.mode === "side" ? input.sideChat : input.forkPrompt === true))
+    return true;
   if (!input.holdsOnlyText) return false;
   const commandText = input.commandText ?? input.text;
   return (
     (input.usageLimits && isUsageLimitsCommand(input.text)) ||
     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
     (input.fork && isForkComposerCommand(commandText)) ||
-    (input.freshSession && isClearComposerCommand(commandText))
+    (input.freshSession && isClearComposerCommand(commandText)) ||
+    (input.rename === true && parseRenameComposerCommand(commandText) !== null)
   );
 }

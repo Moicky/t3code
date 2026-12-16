@@ -3538,6 +3538,12 @@ export default function ChatView(props: ChatViewProps) {
                     )
                   ? gt`Available once the thread's worktree is set up.`
                   : null;
+  // A listed fork starts from a completed reply, unlike a side chat.
+  const forkDisabledReason =
+    sideChatDisabledReason ??
+    (!sideChat.available || serverProjection?.runs.some((run) => run.status === "completed")
+      ? null
+      : gt`Forks start after the first reply.`);
   const openSideChatStable = useStableCallback(() => void sideChat.open());
   // The citation goes to the side chat's own draft, unsent; this thread's draft stays as it is.
   const askInSideChatStable = useStableCallback((citation: AssistantCitation) =>
@@ -3688,6 +3694,7 @@ export default function ChatView(props: ChatViewProps) {
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
     onForkLatest,
+    renameAvailable: isServerThread && canOperateThread,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -3720,6 +3727,7 @@ export default function ChatView(props: ChatViewProps) {
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
+    forkDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -4571,6 +4579,8 @@ export default function ChatView(props: ChatViewProps) {
                                 sideChatAvailable={sideChat.available}
                                 sideChatDisabledReason={sideChatDisabledReason}
                                 onForkLatest={onForkLatest}
+                                forkDisabledReason={forkDisabledReason}
+                                renameAvailable={isServerThread && canOperateThread}
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
                                 }

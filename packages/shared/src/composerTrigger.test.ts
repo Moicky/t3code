@@ -5,6 +5,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectComposerTrigger,
+  parseForkComposerCommand,
+  parseRenameComposerCommand,
   parseSideChatCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
@@ -246,5 +248,30 @@ describe("parseSideChatCommand", () => {
     expect(parseSideChatCommand("/btw \n\n  retries: 3\n  timeout: 30")).toEqual({
       prompt: "  retries: 3\n  timeout: 30",
     });
+  });
+});
+
+describe("parseForkComposerCommand", () => {
+  it("reads the fork mode and prompt", () => {
+    expect(parseForkComposerCommand("/btw why?")).toEqual({ mode: "side", prompt: "why?" });
+    expect(parseForkComposerCommand("/Fork try plan B")).toEqual({
+      mode: "fork",
+      prompt: "try plan B",
+    });
+    expect(parseForkComposerCommand("/subtask write tests")).toEqual({
+      mode: "subtask",
+      prompt: "write tests",
+    });
+    expect(parseSideChatCommand("/fork try plan B")).toBeNull();
+    expect(parseForkComposerCommand("/forked")).toBeNull();
+    expect(parseForkComposerCommand(" /fork ")).toBeNull();
+  });
+});
+
+describe("parseRenameComposerCommand", () => {
+  it("reads a one-line title, empty when none follows", () => {
+    expect(parseRenameComposerCommand("/rename  Fix\n login ")).toEqual({ title: "Fix login" });
+    expect(parseRenameComposerCommand("/rename")).toEqual({ title: "" });
+    expect(parseRenameComposerCommand("/renamed x")).toBeNull();
   });
 });

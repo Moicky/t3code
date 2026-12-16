@@ -68,6 +68,10 @@ const SECRET_COMMAND_DESCRIPTION = msg("Add a key or password, kept out of chat"
 const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const FORK_COMMAND_DESCRIPTION = msg("Fork from the last response");
+const SUBTASK_COMMAND_DESCRIPTION = msg(
+  "Send a message to a fork of this thread in the background",
+);
+const RENAME_COMMAND_DESCRIPTION = msg("Rename this thread");
 const CLEAR_COMMAND_DESCRIPTION = msg("Start a fresh session; earlier messages stay visible");
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
@@ -84,6 +88,8 @@ export function useComposerMenuItems({
   threadPullRequests,
   sideChatAvailable,
   sideChatDisabledReason,
+  forkDisabledReason,
+  renameAvailable,
   freshSessionAvailable,
   forkAvailable,
   secretAvailable,
@@ -107,6 +113,8 @@ export function useComposerMenuItems({
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
+  readonly forkDisabledReason: string | null;
+  readonly renameAvailable: boolean;
   readonly freshSessionAvailable: boolean;
   readonly forkAvailable: boolean;
   readonly secretAvailable: boolean;
@@ -317,6 +325,13 @@ export function useComposerMenuItems({
                 label: "/btw",
                 description: sideChatDisabledReason ?? messages(BTW_COMMAND_DESCRIPTION),
               },
+              {
+                id: "slash:subtask",
+                type: "slash-command",
+                command: "subtask",
+                label: "/subtask",
+                description: forkDisabledReason ?? messages(SUBTASK_COMMAND_DESCRIPTION),
+              },
             ] as const)
           : []),
         ...(forkAvailable
@@ -327,6 +342,17 @@ export function useComposerMenuItems({
                 command: "fork",
                 label: "/fork",
                 description: messages(FORK_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
+        ...(renameAvailable
+          ? ([
+              {
+                id: "slash:rename",
+                type: "slash-command",
+                command: "rename",
+                label: "/rename",
+                description: messages(RENAME_COMMAND_DESCRIPTION),
               },
             ] as const)
           : []),
@@ -372,11 +398,14 @@ export function useComposerMenuItems({
           (skill.scope ? gt`${{ scope: skill.scope }} skill` : ""),
       }));
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
+      // T3's `/fork`, `/subtask` and `/rename` likewise run instead of a provider's own.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           item.command.name !== "fork" &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
+          (item.command.name !== "clear" || !freshSessionAvailable) &&
+          (item.command.name !== "subtask" || !sideChatAvailable) &&
+          (item.command.name !== "rename" || !renameAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

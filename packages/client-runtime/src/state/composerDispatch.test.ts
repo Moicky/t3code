@@ -64,8 +64,19 @@ it("treats only the commands the composer runs itself as local", () => {
     codexFeedback: true,
     freshSession: true,
     fork: true,
+    forkPrompt: true,
+    rename: true,
   };
-  for (const text of ["/btw why?", "/usage-limits", "/feedback slow", "/clear", "/fork"]) {
+  for (const text of [
+    "/btw why?",
+    "/fork try B",
+    "/subtask add tests",
+    "/rename Login fix",
+    "/usage-limits",
+    "/feedback slow",
+    "/clear",
+    "/fork",
+  ]) {
     expect(composerRunsDraftLocally({ ...all, text })).toBe(true);
     expect(composerRunsDraftLocally({ ...none, text })).toBe(false);
   }
