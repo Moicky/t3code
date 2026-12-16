@@ -150,21 +150,40 @@ type WorkingSortInput = Pick<
   "id" | "environmentId" | "createdAt" | "latestRun" | "latestUserAuthoredMessageAt"
 >;
 
-export function sortWorkingThreadsBySend<T extends WorkingSortInput>(threads: readonly T[]): T[] {
-  const timestamps = new Map(
-    threads.map((thread) => [
-      thread,
-      Math.max(
-        toSortableTimestamp(thread.createdAt) ?? 0,
-        toSortableTimestamp(
-          (thread.latestUserAuthoredMessageAt === undefined
-            ? thread.latestRun?.requestedAt
-            : thread.latestUserAuthoredMessageAt) ?? undefined,
-        ) ?? 0,
-      ),
-    ]),
+function sentAt(thread: WorkingSortInput): number {
+  return Math.max(
+    toSortableTimestamp(thread.createdAt) ?? 0,
+    toSortableTimestamp(
+      (thread.latestUserAuthoredMessageAt === undefined
+        ? thread.latestRun?.requestedAt
+        : thread.latestUserAuthoredMessageAt) ?? undefined,
+    ) ?? 0,
   );
-  return sortNewestFirst(threads, timestamps);
+}
+
+export function sortWorkingThreadsBySend<T extends WorkingSortInput>(threads: readonly T[]): T[] {
+  return sortNewestFirst(threads, new Map(threads.map((thread) => [thread, sentAt(thread)])));
+}
+
+/** Project folder order: newest send first. A thread the user moved keeps its place until its next send. */
+export function sendActiveSortKey(thread: WorkingSortInput & InboxThreadInput): string {
+  const at = sentAt(thread);
+  return arrangedInboxKey(thread, at) ?? activeOrderKeyAt(at);
+}
+
+export function sortActiveThreadsBySend<T extends WorkingSortInput & InboxThreadInput>(
+  threads: readonly T[],
+): T[] {
+  const keys = new Map(threads.map((thread) => [thread, sendActiveSortKey(thread)]));
+  return [...threads].sort((left, right) => {
+    const leftKey = keys.get(left)!;
+    const rightKey = keys.get(right)!;
+    return (
+      (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0) ||
+      left.id.localeCompare(right.id) ||
+      left.environmentId.localeCompare(right.environmentId)
+    );
+  });
 }
 
 function sortNewestFirst<T extends Pick<EnvironmentThreadShell, "id" | "environmentId">>(
