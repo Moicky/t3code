@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { type CollisionDetection } from "@dnd-kit/core";
 import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
+  createFolderCollisionDetection,
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
   restrictBelowSidebarLabel,
@@ -162,6 +163,40 @@ describe("sidebar collision detection", () => {
     // The bottom edge passes the middle of the row below the last member.
     expect(over(home.top + 42)).toBe("c");
     expect(checked).not.toContain("g1");
+  });
+
+  it("lands a folder row only on its own folder's rows, and nowhere outside them", () => {
+    const rect = (top: number) => ({
+      top,
+      bottom: top + 30,
+      left: 0,
+      right: 200,
+      width: 200,
+      height: 30,
+    });
+    const droppableRects = new Map([
+      ["x1", rect(100)],
+      ["x2", rect(131)],
+      ["y1", rect(200)],
+    ]);
+    const detect = createFolderCollisionDetection(["x1", "x2"]);
+    const over = (y: number) =>
+      detect({
+        active: {
+          id: "x1",
+          data: { current: {} },
+          rect: { current: { initial: null, translated: null } },
+        },
+        collisionRect: rect(y - 15),
+        droppableRects,
+        droppableContainers: [...droppableRects.keys()].map(
+          (id) => ({ id }) as Parameters<CollisionDetection>[0]["droppableContainers"][number],
+        ),
+        pointerCoordinates: { x: 100, y },
+      })[0]?.id;
+    expect(over(150)).toBe("x2");
+    expect(over(90)).toBeUndefined();
+    expect(over(215)).toBeUndefined();
   });
 
   it.each([

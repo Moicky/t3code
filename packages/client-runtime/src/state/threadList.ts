@@ -7,6 +7,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
+  sortActiveThreadsBySend,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
@@ -173,7 +174,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
-  /** Boring mode: sort active threads by user's latest message instead of order key. */
+  /** Boring mode: sort active threads by user's latest message, or where the user moved them since. */
   readonly sortActiveBySend?: boolean | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
@@ -252,7 +253,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend
-    ? sortWorkingThreadsBySend(active)
+    ? sortActiveThreadsBySend(active)
     : adjacentGroupMembers(
         workingShelfEnabled
           ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)

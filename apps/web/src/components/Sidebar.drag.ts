@@ -71,6 +71,23 @@ function groupDragOver(
   return crossed.findLast(valid) ?? heading.key;
 }
 
+/** A thread in a project folder moves among the rows of its folder only, and only over them. */
+export function createFolderCollisionDetection(folder: readonly string[]): CollisionDetection {
+  const rows = new Set(folder);
+  return (args) => {
+    const containers = args.droppableContainers.filter((row) => rows.has(String(row.id)));
+    const rects = containers.flatMap((row) => args.droppableRects.get(row.id) ?? []);
+    const y = args.pointerCoordinates?.y;
+    if (
+      y === undefined ||
+      y < Math.min(...rects.map((rect) => rect.top)) ||
+      y > Math.max(...rects.map((rect) => rect.bottom))
+    )
+      return [];
+    return closestCenter({ ...args, droppableContainers: containers });
+  };
+}
+
 export function restrictBelowSidebarLabel(
   { transform, containerNodeRect, draggingNodeRect }: Parameters<Modifier>[0],
   offset: number,

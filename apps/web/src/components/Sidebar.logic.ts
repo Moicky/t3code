@@ -284,6 +284,37 @@ type SidebarDropTarget = {
   readonly stays?: true;
 };
 
+/**
+ * Where a drag within a project folder puts the dragged thread: `overId`'s place among the
+ * folder's listed threads. Threads of other folders keep their places, so only the moved
+ * thread takes a key, between its new neighbors in the folder.
+ */
+export function resolveSidebarFolderDropTarget(input: {
+  readonly folder: readonly string[];
+  readonly activeOrder: readonly string[];
+  readonly pinnedOrder: readonly string[];
+  readonly activeKey: string;
+  readonly overId: string;
+}): SidebarDropTarget | null {
+  const { folder, activeKey } = input;
+  const from = folder.indexOf(activeKey);
+  const to = folder.indexOf(input.overId);
+  if (from === -1 || to === -1 || from === to) return null;
+  const rows = folder.toSpliced(from, 1).toSpliced(to, 0, activeKey);
+  const before = rows[to - 1] ?? null;
+  const after = rows[to + 1] ?? null;
+  const activeOrder = input.activeOrder.filter((key) => key !== activeKey);
+  const at = after === null ? activeOrder.indexOf(before!) + 1 : activeOrder.indexOf(after);
+  return {
+    section: "active",
+    pinnedOrder: input.pinnedOrder,
+    activeOrder: activeOrder.toSpliced(at, 0, activeKey),
+    rows,
+    group: null,
+    bounds: { before, after },
+  };
+}
+
 const inGroup = (item: SidebarListItem | undefined, group: string) =>
   item?.kind === "thread" && item.group === group;
 const hiddenIn = (item: SidebarListItem | undefined, group: string) =>

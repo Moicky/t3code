@@ -21,6 +21,7 @@ import {
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
+  resolveSidebarFolderDropTarget,
   sidebarMarkerId,
   planSidebarGroupMove,
   planSidebarThreadDrop,
@@ -38,6 +39,7 @@ import {
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  activeOrderKeyAt,
   activeThreadSortKey,
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
@@ -684,6 +686,55 @@ describe("Working shelf (beta)", () => {
           true,
         );
         expect(listed.map(({ key }) => key)).toEqual(target.activeOrder);
+      });
+
+      it("moves a thread within its project folder between its folder neighbors' keys", () => {
+        // Folders x and y interleave in the Active order; x lists x1, x2, x3.
+        const activeOrder = ["x1", "y1", "x2", "y2", "x3"];
+        const activeKeysById = new Map(
+          activeOrder.map((key, index) => [
+            key,
+            activeOrderKeyAt(1_780_000_000_000 - index * 60_000),
+          ]),
+        );
+        const folder = ["x1", "x2", "x3"];
+        const plan = (activeKey: string, overId: string) => {
+          const target = resolveSidebarFolderDropTarget({
+            folder,
+            activeOrder,
+            pinnedOrder: [],
+            activeKey,
+            overId,
+          });
+          return target
+            ? planSidebarThreadDrop({
+                activeKey,
+                activeSection: "active",
+                target,
+                pinnedOrder: [],
+                activeOrder,
+                pinnedKeysById: new Map(),
+                activeKeysById,
+                reorderableKeys: new Set(activeOrder),
+              })
+            : null;
+        };
+        expect(plan("x1", "y1")).toBeNull();
+        expect(plan("x1", "x1")).toBeNull();
+        for (const [activeKey, overId, before, after] of [
+          ["x3", "x1", null, "x1"],
+          ["x1", "x2", "x2", "x3"],
+          ["x1", "x3", "x3", null],
+        ] as const) {
+          const moved = plan(activeKey, overId);
+          expect(moved).toMatchObject({ kind: "move-active", unpin: false });
+          const [assignment, ...rest] = moved?.kind === "move-active" ? moved.assignments : [];
+          expect(rest).toEqual([]);
+          expect(assignment?.id).toBe(activeKey);
+          const key = assignment!.orderKey;
+          if (before !== null) expect(key > activeKeysById.get(before)!).toBe(true);
+          if (after !== null) expect(key < activeKeysById.get(after)!).toBe(true);
+        }
       });
 
       it("drops at the visible edges of a collapsed group that shows only the open thread", () => {

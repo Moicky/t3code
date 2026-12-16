@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   createInboxReturnTracker,
   isThreadWorking,
+  sortActiveThreadsBySend,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
+import { activeOrderKeyAt } from "./threadSort.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -201,6 +203,46 @@ describe("sortInboxThreadsByReturn", () => {
     ]);
     const idle = { ...origin, id: ThreadId.make("idle"), latestRun: null, activeOrderKey: null };
     expect(order([idle, other, child])).toEqual(["other", "idle", "child"]);
+  });
+});
+
+describe("sortActiveThreadsBySend", () => {
+  const at = (hour: number) => `2026-06-01T${String(hour).padStart(2, "0")}:00:00.000Z`;
+  const sent = (id: string, hour: number) => ({
+    ...thread(id, false),
+    latestUserAuthoredMessageAt: at(hour),
+    group: { id: "hidden", name: "Hidden" },
+  });
+  const order = (threads: Parameters<typeof sortActiveThreadsBySend>[0]) =>
+    sortActiveThreadsBySend(threads).map((entry) => entry.id);
+
+  it("lists newest send first and keeps a moved thread in place until its next send", () => {
+    const older = sent("older", 1);
+    const newer = sent("newer", 2);
+    const ungrouped = { ...sent("ungrouped", 3), group: null };
+    expect(order([older, ungrouped, { ...newer, latestUserAuthoredMessageAt: at(4) }])).toEqual([
+      "newer",
+      "ungrouped",
+      "older",
+    ]);
+
+    const moved = {
+      ...sent("moved", 3),
+      activeOrderKey: `${activeOrderKeyAt(Date.parse(at(1)))}z`,
+      activeOrderAt: at(4),
+    };
+    expect(order([moved, newer, older])).toEqual(["newer", "older", "moved"]);
+    expect(order([moved, newer, older, sent("latest", 5)])).toEqual([
+      "latest",
+      "newer",
+      "older",
+      "moved",
+    ]);
+    expect(order([{ ...moved, latestUserAuthoredMessageAt: at(5) }, newer, older])).toEqual([
+      "moved",
+      "newer",
+      "older",
+    ]);
   });
 });
 
