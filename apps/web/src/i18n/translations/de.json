@@ -23842,5 +23842,11 @@
   "db7510b9fd01d062": "Überschreibungen",
   "4b0d04596075e4c8": "Jedes Repository verwendet das Standardkonto. Füge eine Überschreibung hinzu, um für einen Besitzer oder ein Repository eine andere Anmeldung zu verwenden.",
   "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
-  "d474542c17ada902": "Überschreibung hinzufügen"
+  "d474542c17ada902": "Überschreibung hinzufügen",
+  "d26d06424d9f00ac": "Forks sind nach der ersten Antwort möglich.",
+  "e08362799f8781cc": "Eine Nachricht im Hintergrund an einen Fork dieses Threads senden",
+  "296b1a38e61a57c8": "Diesen Thread umbenennen",
+  "2a508c8aad10c2c4": "Thread nicht geforkt",
+  "887192a12b3a7dce": "Dieser Thread konnte nicht geforkt werden.",
+  "bdca7ae5be1b866a": "Eine Nachricht in der Warteschlange kann /fork, /subtask oder /rename nicht ausführen. Entferne den Befehl, um sie zu speichern."
 }

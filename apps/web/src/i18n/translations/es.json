@@ -23771,5 +23771,11 @@
   "db7510b9fd01d062": "Anulaciones",
   "4b0d04596075e4c8": "Todos los repositorios usan la cuenta predeterminada. Añade una anulación para usar otro inicio de sesión en un propietario o repositorio.",
   "1c62629150f90c20": "Todos los repositorios de este propietario",
-  "d474542c17ada902": "Añadir anulación"
+  "d474542c17ada902": "Añadir anulación",
+  "d26d06424d9f00ac": "Las bifurcaciones están disponibles tras la primera respuesta.",
+  "e08362799f8781cc": "Enviar un mensaje a una bifurcación de este hilo en segundo plano",
+  "296b1a38e61a57c8": "Cambiar el nombre de este hilo",
+  "2a508c8aad10c2c4": "No se bifurcó el hilo",
+  "887192a12b3a7dce": "No se pudo bifurcar este hilo.",
+  "bdca7ae5be1b866a": "Un mensaje en cola no puede ejecutar /fork, /subtask ni /rename. Quita el comando para guardarlo."
 }

@@ -290,6 +290,8 @@ export interface ForkSideChatInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly title?: string;
+  /** False forks a listed thread instead of a side chat. */
+  readonly sideChat?: boolean;
 }
 
 export interface MergeThreadBackInput extends CommandMetadata {
@@ -1244,7 +1246,8 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
 });
 
 /**
- * Forks the thread's latest stable point into a hidden side chat; works while it runs. A fork
+ * Forks the thread's latest stable point into a hidden side chat, or a listed thread when
+ * `sideChat` is false; works while it runs. A fork
  * lost to the socket is resent, so a retry cannot leave the first, empty side chat behind.
  */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (
@@ -1259,7 +1262,7 @@ export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(functi
       sourceThreadId: input.sourceThreadId,
       targetThreadId: input.targetThreadId,
       sourcePoint: { type: "latest_stable" },
-      sideChat: true,
+      sideChat: input.sideChat ?? true,
       ...(input.title === undefined ? {} : { title: input.title }),
     }),
   );

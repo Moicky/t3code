@@ -23604,5 +23604,11 @@
   "db7510b9fd01d062": "Åsidosättningar",
   "4b0d04596075e4c8": "Alla repon använder standardkontot. Lägg till en åsidosättning för att använda en annan inloggning för en ägare eller ett repo.",
   "1c62629150f90c20": "Alla repon som ägaren har",
-  "d474542c17ada902": "Lägg till åsidosättning"
+  "d474542c17ada902": "Lägg till åsidosättning",
+  "d26d06424d9f00ac": "Forkar kan skapas efter det första svaret.",
+  "e08362799f8781cc": "Skicka ett meddelande till en fork av den här tråden i bakgrunden",
+  "296b1a38e61a57c8": "Byt namn på den här tråden",
+  "2a508c8aad10c2c4": "Tråden forkades inte",
+  "887192a12b3a7dce": "Det gick inte att forka den här tråden.",
+  "bdca7ae5be1b866a": "Ett köat meddelande kan inte köra /fork, /subtask eller /rename. Ta bort kommandot för att spara det."
 }

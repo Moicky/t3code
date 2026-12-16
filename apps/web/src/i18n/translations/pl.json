@@ -25474,5 +25474,11 @@
   "db7510b9fd01d062": "Nadpisania",
   "4b0d04596075e4c8": "Każde repozytorium używa konta domyślnego. Dodaj nadpisanie, aby użyć innego loginu dla właściciela lub repozytorium.",
   "1c62629150f90c20": "Wszystkie repozytoria tego właściciela",
-  "d474542c17ada902": "Dodaj nadpisanie"
+  "d474542c17ada902": "Dodaj nadpisanie",
+  "d26d06424d9f00ac": "Forki są dostępne po pierwszej odpowiedzi.",
+  "e08362799f8781cc": "Wyślij wiadomość do forka tego wątku w tle",
+  "296b1a38e61a57c8": "Zmień nazwę tego wątku",
+  "2a508c8aad10c2c4": "Nie sforkowano wątku",
+  "887192a12b3a7dce": "Nie udało się sforkować tego wątku.",
+  "bdca7ae5be1b866a": "Wiadomość w kolejce nie może uruchomić /fork, /subtask ani /rename. Usuń polecenie, aby ją zapisać."
 }

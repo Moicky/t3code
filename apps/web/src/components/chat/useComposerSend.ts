@@ -3,9 +3,11 @@ import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
+  type ComposerForkMode,
   isClearComposerCommand,
   isForkComposerCommand,
-  parseSideChatCommand,
+  parseForkComposerCommand,
+  parseRenameComposerCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
@@ -287,6 +289,8 @@ interface ComposerSendInput {
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
   readonly onForkLatest: ForkLatest | undefined;
+  /** `/rename` can rename this thread. */
+  readonly renameAvailable: boolean;
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
@@ -320,10 +324,14 @@ interface ComposerSendInput {
   readonly setKeepFullHistory: (threadKey: string, keep: boolean) => void;
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
   readonly acknowledgeActiveThreadWoke: () => void;
-  /** Resolves true once the side chat started and got the message. */
-  readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
+  /** Resolves true once the side chat, or the `/fork` or `/subtask` fork, started and got the message. */
+  readonly onSideChat?:
+    | ((message: SideChatMessage | undefined, mode: ComposerForkMode) => Promise<boolean>)
+    | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
+  /** Refuses `/fork` and `/subtask` with this reason and keeps the draft. */
+  readonly forkDisabledReason: string | null;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -388,6 +396,7 @@ export function useComposerSend(input: ComposerSendInput) {
     keepFullHistory,
     freshSessionAvailable,
     onForkLatest,
+    renameAvailable,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -417,6 +426,7 @@ export function useComposerSend(input: ComposerSendInput) {
     acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
+    forkDisabledReason,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -426,6 +436,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
+    reportFailure: false,
+  });
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
   const uploadThreadFeedback = useOrchestrationCommand(threadEnvironment.uploadFeedback, {
@@ -529,12 +542,20 @@ export function useComposerSend(input: ComposerSendInput) {
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
       sendCtx && !directAnnotation && !queuedRunEdit.isEditing
-        ? parseSideChatCommand(promptAtSend)
+        ? parseForkComposerCommand(promptAtSend)
         : null;
+    const sideChatCommandDisabledReason =
+      sideChatCommand?.mode === "side" ? sideChatDisabledReason : forkDisabledReason;
+    const sideChatNotStarted = () =>
+      sideChatCommand?.mode === "side"
+        ? m(msg("Side chat not started"))
+        : m(msg("Thread not forked"));
     const answeringQuestion =
       Boolean(activePendingUserInput) && sendCtx?.answeringPendingUserInput !== false;
     const startsSideChat =
-      onSideChat !== undefined && sideChatCommand !== null && sideChatDisabledReason === null;
+      onSideChat !== undefined &&
+      sideChatCommand !== null &&
+      sideChatCommandDisabledReason === null;
     // An answer responds to the open request rather than starting a turn, so the new-message
     // guards below (loading, busy, provider) must not swallow it.
     if (answeringQuestion && !startsSideChat && !directAnnotation) {
@@ -623,12 +644,12 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     // Where side chats are unavailable, `/side` text can still be a literal answer.
-    if (sideChatDisabledReason !== null && sideChatCommand && !answeringQuestion) {
+    if (sideChatCommandDisabledReason !== null && sideChatCommand && !answeringQuestion) {
       toastManager.add(
         stackedThreadToast({
           type: "warning",
-          title: m(msg("Side chat not started")),
-          description: sideChatDisabledReason,
+          title: sideChatNotStarted(),
+          description: sideChatCommandDisabledReason,
         }),
       );
       return;
@@ -694,7 +715,7 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return true;
     };
-    if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
+    if (onSideChat && sendCtx && sideChatCommand && sideChatCommandDisabledReason === null) {
       const replyTo =
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
       const prompt = withReplyReference(sideChatCommand.prompt, replyTo);
@@ -724,7 +745,7 @@ export function useComposerSend(input: ComposerSendInput) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            title: m(msg("Side chat not started")),
+            title: sideChatNotStarted(),
             description: m(msg("Remove the attachments and context, then send it again.")),
           }),
         );
@@ -754,7 +775,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
       const started = await settlePromise(async () => {
-        if (!hasSendableContent) return onSideChat(undefined);
+        if (!hasSendableContent) return onSideChat(undefined, sideChatCommand.mode);
         const attachments = await prepareTurnAttachments({
           environmentId,
           attachments: snapshot.attachments,
@@ -764,20 +785,23 @@ export function useComposerSend(input: ComposerSendInput) {
         // `onSideChat` forks the thread on screen, which may have changed during the upload.
         if (currentRouteThreadKeyRef.current !== routeThreadKey) return false;
         const attachmentIds = boundAttachmentIds(attachments, snapshot.attachments);
-        return onSideChat({
-          attachments,
-          ...withMessageContext({
-            text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-            context: buildMessageContext({
-              ...snapshot,
-              attachments: snapshot.attachments.map((attachment, index) => ({
-                attachment,
-                attachmentId: attachmentIds[index]!,
-              })),
+        return onSideChat(
+          {
+            attachments,
+            ...withMessageContext({
+              text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+              context: buildMessageContext({
+                ...snapshot,
+                attachments: snapshot.attachments.map((attachment, index) => ({
+                  attachment,
+                  attachmentId: attachmentIds[index]!,
+                })),
+              }),
             }),
-          }),
-          titleSeed: deriveComposerSendTitle(snapshot, m),
-        });
+            titleSeed: deriveComposerSendTitle(snapshot, m),
+          },
+          sideChatCommand.mode,
+        );
       }).finally(() => {
         sendInFlightRef.current = false;
       });
@@ -786,7 +810,11 @@ export function useComposerSend(input: ComposerSendInput) {
         const error = squashAtomCommandFailure(started);
         setThreadError(
           activeThread.id,
-          error instanceof Error ? error.message : m(msg("Could not start a side chat.")),
+          error instanceof Error
+            ? error.message
+            : sideChatCommand.mode === "side"
+              ? m(msg("Could not start a side chat."))
+              : m(msg("Could not fork this thread.")),
         );
       }
       if (sendsDraft) {
@@ -900,14 +928,24 @@ export function useComposerSend(input: ComposerSendInput) {
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
-      if (!directAnnotation && parseSideChatCommand(promptAtSend)) {
+      const queuedCommand = directAnnotation ? null : parseForkComposerCommand(promptAtSend);
+      if (queuedCommand || (!directAnnotation && parseRenameComposerCommand(promptAtSend))) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
             title: m(msg("Queued message not updated")),
-            description: m(
-              msg("A queued message can't move to a side chat. Remove /side or /btw to save it."),
-            ),
+            description:
+              queuedCommand?.mode === "side"
+                ? m(
+                    msg(
+                      "A queued message can't move to a side chat. Remove /side or /btw to save it.",
+                    ),
+                  )
+                : m(
+                    msg(
+                      "A queued message can't run /fork, /subtask or /rename. Remove the command to save it.",
+                    ),
+                  ),
           }),
         );
         return;
@@ -1026,6 +1064,37 @@ export function useComposerSend(input: ComposerSendInput) {
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
         composerRef.current?.resetCursorState();
+      }
+      return;
+    }
+    const renameCommand =
+      renameAvailable && composerHoldsOnlyText ? parseRenameComposerCommand(trimmed) : null;
+    if (renameCommand) {
+      if (renameCommand.title === "") {
+        toastManager.add(
+          stackedThreadToast({ type: "warning", title: m(msg("Thread title cannot be empty")) }),
+        );
+        return;
+      }
+      const renamed = await updateThreadMetadata({
+        environmentId,
+        input: { threadId: activeThread.id, title: renameCommand.title },
+      });
+      if (renamed._tag === "Success") {
+        clearComposerDraftContent(composerDraftTarget);
+        if (currentRouteThreadKeyRef.current === routeThreadKey) {
+          promptRef.current = "";
+          composerRef.current?.resetCursorState();
+        }
+      } else if (!isAtomCommandInterrupted(renamed)) {
+        const error = squashAtomCommandFailure(renamed);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m(msg("Failed to rename thread")),
+            description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+          }),
+        );
       }
       return;
     }
