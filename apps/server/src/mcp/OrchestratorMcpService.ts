@@ -82,6 +82,7 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { chooseUsageFailoverTarget, usageFailoverWindow } from "@t3tools/shared/usageLimits";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
 import { fileChangeOperation } from "@t3tools/shared/toolActivity";
 import {
@@ -2002,6 +2003,21 @@ const make = Effect.gen(function* () {
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
+    // A replay resolves as it did before, so usage failover only shapes fresh choices. Settings
+    // that cannot be read leave failover off rather than failing the task.
+    const failoverSettings =
+      input.skipProjectEnablementFilter === true
+        ? null
+        : yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const now = yield* Clock.currentTimeMillis;
+    const overThreshold = (provider: ServerProvider) =>
+      failoverSettings !== null &&
+      usageFailoverWindow(
+        failoverSettings,
+        provider,
+        input.target?.model ?? input.parent.thread.modelSelection.model,
+        now,
+      ) !== undefined;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
@@ -2024,7 +2040,8 @@ const make = Effect.gen(function* () {
       const orderedCandidates = [
         ...(inheritedCandidate === undefined ? [] : [inheritedCandidate]),
         ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
-      ];
+        // Accounts over the failover threshold go last rather than refusing the task.
+      ].sort((a, b) => Number(overThreshold(a)) - Number(overThreshold(b)));
       for (const candidate of orderedCandidates) {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
@@ -2044,6 +2061,29 @@ const make = Effect.gen(function* () {
             ? `No available V2 provider instance for driver ${requestedDriver}.`
             : `No instance of driver ${requestedDriver} is enabled for this project.`,
         );
+      }
+    }
+    // Another account of the parent's driver still runs the parent's model.
+    let failedOver = false;
+    if (instanceId === undefined && failoverSettings !== null) {
+      const inherited = input.parent.thread.modelSelection;
+      const failover = chooseUsageFailoverTarget({
+        settings: failoverSettings,
+        providers: input.providers.filter((provider) =>
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        ),
+        selection: { ...inherited, model: input.target?.model ?? inherited.model },
+        now,
+      });
+      if (
+        failover !== null &&
+        (yield* threadManagement.isProviderInstanceEnabledForProject({
+          projectId: input.parent.thread.projectId,
+          instanceId: failover.selection.instanceId,
+        }))
+      ) {
+        instanceId = failover.selection.instanceId;
+        failedOver = true;
       }
     }
     instanceId ??= input.parent.thread.modelSelection.instanceId;
@@ -2079,7 +2119,7 @@ const make = Effect.gen(function* () {
     const model =
       antigravityTarget?.model ??
       requestedModel ??
-      (instanceId === inheritedSelection.instanceId
+      (instanceId === inheritedSelection.instanceId || failedOver
         ? inheritedSelection.model
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
@@ -2123,7 +2163,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
-      instanceId === inheritedSelection.instanceId &&
+      (instanceId === inheritedSelection.instanceId || failedOver) &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
     let options = inheritsOptions

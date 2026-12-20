@@ -11,7 +11,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
+
+// ponytail: polls while a recent limit has no failover target, since no event marks another
+// account's window resetting; a wake per account reset would replace it.
+const FAILOVER_RECHECK_MS = 60_000;
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -28,6 +32,8 @@ const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const due = DueHint.make();
+  // A refused failover attempt waits a recheck interval, so its own refusal event cannot loop it.
+  const refusedFailovers = new Map<string, number>();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
@@ -40,13 +46,50 @@ const makeSweep = Effect.gen(function* () {
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    const failover = preferences.usageFailover.enabled;
+    // Failover reaches only recent limits, so turning it on never revives abandoned threads.
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
       snooze: preferences.snoozeLimitedThreads,
+      ...(failover
+        ? { failoverSince: DateTime.subtract(now, { milliseconds: MAX_OVERDUE_ARM_MS }) }
+        : {}),
     });
+    for (const [runId, retryAt] of refusedFailovers) {
+      if (retryAt <= nowMs) refusedFailovers.delete(runId);
+    }
     let acted = false;
+    let waitingForFailover = false;
     for (const thread of candidates) {
+      const resetMs =
+        thread.usageLimitResetAt == null ? null : Date.parse(thread.usageLimitResetAt);
+      const limitHolds =
+        failover &&
+        thread.latestRunId !== null &&
+        nowMs - DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt) <=
+          MAX_OVERDUE_ARM_MS &&
+        (resetMs === null || resetMs > nowMs);
+      if (limitHolds && thread.latestRunId !== null && !refusedFailovers.has(thread.latestRunId)) {
+        const tookOver = yield* orchestrator
+          .failOverLimitedThread({ threadId: thread.id, runId: thread.latestRunId })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.limit-failover.failed", {
+                threadId: thread.id,
+                cause,
+              }).pipe(Effect.as(false)),
+            ),
+          );
+        if (tookOver) {
+          refusedFailovers.delete(thread.latestRunId);
+          acted = true;
+          continue;
+        }
+        refusedFailovers.set(thread.latestRunId, nowMs + FAILOVER_RECHECK_MS);
+      }
+      if (limitHolds) waitingForFailover = true;
+      // Without a target, today's recovery runs, and the sweep keeps looking for one.
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
@@ -77,7 +120,11 @@ const makeSweep = Effect.gen(function* () {
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    yield* due.record(
+      readVersion,
+      Math.min(wakeAt ?? Infinity, waitingForFailover ? nowMs + FAILOVER_RECHECK_MS : Infinity),
+      nowMs,
+    );
   });
 });
 

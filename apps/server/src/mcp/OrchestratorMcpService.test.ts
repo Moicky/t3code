@@ -2960,7 +2960,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
-  it.effect("driver-only delegation skips an instance the project turned off", () =>
+  it.effect.each([
+    { skipped: "an instance the project turned off", overThreshold: false },
+    { skipped: "an account over the usage failover threshold", overThreshold: true },
+  ] as const)("driver-only delegation skips $skipped", ({ overThreshold }) =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
       const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
@@ -2995,12 +2998,37 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }).pipe(
         Effect.provide(
           layerOrchestratorMcp({
+            ...(overThreshold
+              ? {
+                  settings: {
+                    usageFailover: { enabled: true, thresholdPercent: 90, instanceOrder: [] },
+                  },
+                }
+              : {}),
             providers: [
-              providerSnapshot({
-                instanceId: codexInstanceId,
-                driver: ProviderDriverKind.make("codex"),
-                model: "gpt-5.4",
-              }),
+              {
+                ...providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+                ...(overThreshold
+                  ? {
+                      usageLimits: {
+                        checkedAt: "2026-09-13T00:00:00.000Z",
+                        windows: [
+                          {
+                            id: "secondary",
+                            kind: "weekly" as const,
+                            label: "Weekly",
+                            usedPercent: 95,
+                            resetsAt: "2099-01-01T00:00:00.000Z",
+                          },
+                        ],
+                      },
+                    }
+                  : {}),
+              },
               providerSnapshot({
                 instanceId: altInstanceId,
                 driver: ProviderDriverKind.make("codex"),
@@ -3019,9 +3047,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       : childProjection,
                   ),
                 isProviderInstanceEnabledForProject: ({ instanceId }) =>
-                  Effect.succeed(instanceId !== codexInstanceId),
+                  Effect.succeed(overThreshold || instanceId !== codexInstanceId),
                 assertProviderInstanceEnabled: ({ projectId, instanceId }) =>
-                  instanceId === codexInstanceId
+                  !overThreshold && instanceId === codexInstanceId
                     ? Effect.fail(
                         new ThreadManagementService.ThreadManagementProviderInstanceDisabledError({
                           projectId,

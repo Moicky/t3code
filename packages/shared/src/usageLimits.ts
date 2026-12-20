@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   type ModelSelection,
+  type OrchestrationV2ProviderSwitchReason,
   type ServerSettings,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
@@ -55,6 +56,7 @@ export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string | null,
+  thresholdPercent = 100,
 ) {
   const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
@@ -64,7 +66,7 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
-      (window.usedPercent ?? 0) >= 100 &&
+      (window.usedPercent ?? 0) >= thresholdPercent &&
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model == null ||
         window.providerIds === undefined ||
@@ -186,6 +188,109 @@ export function resolveNewThreadModelSelection(input: {
     selection: input.fallbackSelection,
     fallback: { provider, resetsAt: window.resetsAt ?? null },
   };
+}
+
+const USAGE_SNAPSHOT_MAX_AGE_MS = 15 * MINUTE;
+
+type FailoverWindow = ServerProviderUsageWindow & { readonly kind: "session" | "weekly" };
+
+/** The session or weekly window at or over the threshold for `model`; spend caps never count. */
+function usagePressure(
+  provider: ServerProvider,
+  model: string,
+  thresholdPercent: number,
+  now: number,
+): FailoverWindow | undefined {
+  const limits = provider.usageLimits;
+  if (!limits) return undefined;
+  const windows = limits.windows.filter(
+    (window): window is FailoverWindow => window.kind === "session" || window.kind === "weekly",
+  );
+  return exhaustedUsageWindow(
+    { ...provider, usageLimits: { ...limits, windows } },
+    now,
+    model,
+    thresholdPercent,
+  ) as FailoverWindow | undefined;
+}
+
+/** The window that makes usage failover avoid this account for `model`, whatever its age. */
+export function usageFailoverWindow(
+  settings: Pick<ServerSettings, "usageFailover">,
+  provider: ServerProvider,
+  model: string,
+  now: number,
+): ServerProviderUsageWindow | undefined {
+  return settings.usageFailover.enabled
+    ? usagePressure(provider, model, settings.usageFailover.thresholdPercent, now)
+    : undefined;
+}
+
+/**
+ * Picks another enabled, signed-in account of the same driver for `selection`'s model, or null.
+ * Without `limit` it switches only when the source's fresh snapshot is over the threshold; with
+ * `limit` (a `usage_limit` failure) it switches regardless of the snapshot.
+ */
+export function chooseUsageFailoverTarget(input: {
+  readonly settings: Pick<ServerSettings, "usageFailover">;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly selection: ModelSelection;
+  readonly now: number;
+  readonly limit?: { readonly resetsAt: string | null };
+  /** Accounts the caller already knows are limited, such as by a failure on this thread. */
+  readonly isBlocked?: (instanceId: ProviderInstanceId) => boolean;
+}): {
+  readonly selection: ModelSelection;
+  readonly reason: OrchestrationV2ProviderSwitchReason;
+} | null {
+  const { enabled, thresholdPercent, instanceOrder } = input.settings.usageFailover;
+  const { selection, now } = input;
+  const source = input.providers.find((provider) => provider.instanceId === selection.instanceId);
+  if (!enabled || !source) return null;
+  let reason: OrchestrationV2ProviderSwitchReason;
+  if (input.limit) {
+    reason = {
+      type: "usage_limit",
+      fromInstanceId: source.instanceId,
+      ...(input.limit.resetsAt ? { resetsAt: input.limit.resetsAt } : {}),
+    };
+  } else {
+    // A stale snapshot can predate a reset, so it never starts a switch.
+    const checkedAt = Date.parse(source.usageLimits?.checkedAt ?? "");
+    if (!(now - checkedAt <= USAGE_SNAPSHOT_MAX_AGE_MS)) return null;
+    const window = usagePressure(source, selection.model, thresholdPercent, now);
+    if (!window) return null;
+    reason = {
+      type: "usage",
+      fromInstanceId: source.instanceId,
+      windowKind: window.kind,
+      usedPercent: window.usedPercent,
+      ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
+    };
+  }
+  const rank = (instanceId: ProviderInstanceId) => {
+    const index = instanceOrder.indexOf(instanceId);
+    return index === -1 ? instanceOrder.length : index;
+  };
+  const target = input.providers
+    .filter(
+      (provider) =>
+        provider.driver === source.driver &&
+        provider.instanceId !== source.instanceId &&
+        provider.enabled &&
+        provider.installed &&
+        provider.auth.status !== "unauthenticated" &&
+        isProviderAvailable(provider) &&
+        (provider.models.length === 0 ||
+          provider.models.some(
+            (model) => model.slug === selection.model || model.aliases?.includes(selection.model),
+          )) &&
+        input.isBlocked?.(provider.instanceId) !== true &&
+        usagePressure(provider, selection.model, thresholdPercent, now) === undefined,
+    )
+    // Stable: unlisted accounts keep the settings list order.
+    .sort((a, b) => rank(a.instanceId) - rank(b.instanceId))[0];
+  return target ? { selection: { ...selection, instanceId: target.instanceId }, reason } : null;
 }
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
