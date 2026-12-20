@@ -21333,6 +21333,16 @@
   "ca77d995e6f1d5a0": ["Użyj ", ["label"], " na ", ["host"]],
   "c8725cc6e6144255": ["Konto ", ["label"], " dla ", ["host"]],
   "988c50e4064bcff2": ["Konto ", ["number"]],
+  "0b1f4ac4110c3d49": "Nazwa Git",
+  "ff6695cf09463606": ["Nazwa Git dla ", ["name"]],
+  "0f0f30509228b474": "E-mail Git",
+  "f39e08784d5c4eef": ["E-mail Git dla ", ["name"]],
+  "863e87fdd67efc99": "Zespół Vercel",
+  "654681268f0067c9": ["Zespół Vercel dla ", ["name"]],
+  "bca8a6cd28748da8": "Token Vercel: ustawiony",
+  "c1e06138e8edf2e2": "Token Vercel: nieustawiony",
+  "9b9c5369b9262adb": ["Token Vercel dla ", ["name"]],
+  "ae68001a8e2c8efb": ["Tożsamość Git i Vercel dla ", ["name"]],
   "b3951900097e0820": [
     "Zaloguj się za pomocą",
     " ",
@@ -21387,6 +21397,19 @@
       "v": "v"
     },
     " "
+  ],
+  "6c1a2bb7d1134743": "Domyślna tożsamość Git i Vercel",
+  "0c5787b09bb1e6ff": [
+    "Agenci oraz własne commity i pushe T3 Code używają tej nazwy i adresu e-mail Git. Agenci dostają token Vercel jako",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "a zespół jako",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", do przekazania do ",
+    { "i": 5, "v": "v" },
+    ". Wyjątki mogą ustawić własne."
   ],
   "a39c8877c3a33fbc": [
     "Wybrany login nie jest już zalogowany, więc aktywny login ",
@@ -25457,6 +25480,8 @@
   "a21254b9f28477f8": ["Konto ", ["label"], " dla ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Domyślne (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Domyślne",
+  "b839b8eab2b93208": "Ustaw nazwę i e-mail Git albo żadne z nich.",
+  "d09d713ff853199b": "Usuń token Vercel",
   "9074ac3bf0bf490a": [
     "Ten login nie jest już zalogowany, więc ",
     { "i": 1, "v": "v" },

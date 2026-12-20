@@ -1,8 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId, SourceControlProviderAuth } from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { BookMarkedIcon, EyeIcon, EyeOffIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import {
+  BookMarkedIcon,
+  EyeIcon,
+  EyeOffIcon,
+  IdCardIcon,
+  PlusIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
+import { type ChangeEvent, type ReactNode, useState } from "react";
 import { T, useGT, Var } from "gt-react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -12,12 +20,16 @@ import { sourceControlEnvironment } from "../../state/sourceControl";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import {
   accountOverrides,
   accountRuleCandidates,
+  cleanAccountProfile,
+  halfSetGitIdentity,
+  nextAccountProfiles,
   effectiveHostAccount,
   groupHostAccounts,
   nextAccountRules,
@@ -29,6 +41,8 @@ import {
 } from "./SourceControlAccountSettings.logic";
 import { SettingsInertControl, SettingsRow } from "./settingsLayout";
 import {
+  accountProfileKey,
+  type AccountProfile,
   readHostCredentialSettings,
   sourceControlClients,
   type SourceControlDefinition,
@@ -143,6 +157,114 @@ function DefaultAccountLabel(props: {
   );
 }
 
+/** What a token update does: keep the saved one, replace it, or clear it with `""`. */
+type VercelTokenChange = string | undefined;
+
+/**
+ * A rule's git identity and Vercel account. The token is write-only: clients only learn whether
+ * one is saved. Keyed by the saved profile at the call site, so a save elsewhere resets the draft.
+ */
+function AccountProfileFields(props: {
+  readonly name: string;
+  readonly profile: AccountProfile | undefined;
+  readonly tokenSaved: boolean;
+  readonly disabled: boolean;
+  readonly onSave: (profile: AccountProfile | null, token: VercelTokenChange) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState<AccountProfile>(props.profile ?? {});
+  const [token, setToken] = useState("");
+  const halfSet = halfSetGitIdentity(draft);
+  const field = (key: keyof AccountProfile) => ({
+    value: draft[key] ?? "",
+    disabled: props.disabled,
+    size: "sm" as const,
+    autoComplete: "off",
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      setDraft((current) => ({ ...current, [key]: event.target.value })),
+  });
+  return (
+    <div className="grid gap-2 px-3 pb-3 sm:grid-cols-2">
+      <Input
+        {...field("gitName")}
+        placeholder={gt`Git name`}
+        aria-label={gt`Git name for ${{ name: props.name }}`}
+      />
+      <Input
+        {...field("gitEmail")}
+        type="email"
+        placeholder={gt`Git email`}
+        aria-label={gt`Git email for ${{ name: props.name }}`}
+      />
+      <Input
+        {...field("vercelTeam")}
+        placeholder={gt`Vercel team`}
+        aria-label={gt`Vercel team for ${{ name: props.name }}`}
+      />
+      <Input
+        type="password"
+        size="sm"
+        autoComplete="off"
+        disabled={props.disabled}
+        value={token}
+        onChange={(event) => setToken(event.target.value)}
+        placeholder={props.tokenSaved ? gt`Vercel token: set` : gt`Vercel token: not set`}
+        aria-label={gt`Vercel token for ${{ name: props.name }}`}
+      />
+      <div className="flex items-center justify-end gap-2 sm:col-span-2">
+        {halfSet ? (
+          <p className="mr-auto text-2xs text-warning">
+            <T>Set both the git name and email, or neither.</T>
+          </p>
+        ) : null}
+        {props.tokenSaved ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={props.disabled || halfSet}
+            onClick={() => void props.onSave(cleanAccountProfile(draft), "")}
+          >
+            <T>Clear Vercel token</T>
+          </Button>
+        ) : null}
+        <Button
+          size="xs"
+          disabled={props.disabled || halfSet}
+          onClick={() => {
+            void props
+              .onSave(cleanAccountProfile(draft), token.trim() || undefined)
+              .then((saved) => {
+                // A failed save keeps the typed token so it can be retried.
+                if (saved) setToken("");
+              });
+          }}
+        >
+          <T>Save</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ProfileToggle(props: {
+  readonly name: string;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost-muted"
+      aria-label={gt`Git identity and Vercel for ${{ name: props.name }}`}
+      aria-expanded={props.open}
+      onClick={props.onToggle}
+    >
+      <IdCardIcon />
+    </Button>
+  );
+}
+
 function AccountOverrideRow(props: {
   readonly kind: "owner" | "repository";
   readonly name: string;
@@ -152,45 +274,69 @@ function AccountOverrideRow(props: {
   readonly disabled: boolean;
   readonly ariaLabel: string;
   readonly onChange: (account: string | null) => void;
+  readonly profile: AccountProfile | undefined;
+  readonly tokenSaved: boolean;
+  readonly onSaveProfile: (
+    profile: AccountProfile | null,
+    token: VercelTokenChange,
+  ) => Promise<boolean>;
 }) {
   const gt = useGT();
+  const [profileOpen, setProfileOpen] = useState(false);
   const stale = !props.accounts.includes(props.account);
   const Icon = props.kind === "owner" ? UsersIcon : BookMarkedIcon;
   return (
-    <div className="flex items-center gap-3 px-3 py-2">
-      <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-xs text-foreground">{props.name}</p>
-        {stale ? (
-          <p className="text-2xs text-warning">
-            <T>
-              This login is no longer signed in, so <Var>{props.name}</Var> uses the default
-              account.
-            </T>
-          </p>
-        ) : props.kind === "owner" ? (
-          <p className="text-2xs text-muted-foreground">
-            <T>All of this owner&apos;s repositories</T>
-          </p>
-        ) : null}
+    <div>
+      <div className="flex items-center gap-3 px-3 py-2">
+        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs text-foreground">{props.name}</p>
+          {stale ? (
+            <p className="text-2xs text-warning">
+              <T>
+                This login is no longer signed in, so <Var>{props.name}</Var> uses the default
+                account.
+              </T>
+            </p>
+          ) : props.kind === "owner" ? (
+            <p className="text-2xs text-muted-foreground">
+              <T>All of this owner&apos;s repositories</T>
+            </p>
+          ) : null}
+        </div>
+        <HostAccountSelect
+          value={props.account}
+          accounts={props.accounts}
+          revealed={props.revealed}
+          disabled={props.disabled}
+          ariaLabel={props.ariaLabel}
+          onChange={props.onChange}
+        />
+        <ProfileToggle
+          name={props.name}
+          open={profileOpen}
+          onToggle={() => setProfileOpen((current) => !current)}
+        />
+        <Button
+          size="icon-xs"
+          variant="ghost-muted"
+          disabled={props.disabled}
+          aria-label={gt`Remove override for ${{ name: props.name }}`}
+          onClick={() => props.onChange(null)}
+        >
+          <XIcon />
+        </Button>
       </div>
-      <HostAccountSelect
-        value={props.account}
-        accounts={props.accounts}
-        revealed={props.revealed}
-        disabled={props.disabled}
-        ariaLabel={props.ariaLabel}
-        onChange={props.onChange}
-      />
-      <Button
-        size="icon-xs"
-        variant="ghost-muted"
-        disabled={props.disabled}
-        aria-label={gt`Remove override for ${{ name: props.name }}`}
-        onClick={() => props.onChange(null)}
-      >
-        <XIcon />
-      </Button>
+      {profileOpen ? (
+        <AccountProfileFields
+          key={JSON.stringify(props.profile ?? {})}
+          name={props.name}
+          profile={props.profile}
+          tokenSaved={props.tokenSaved}
+          disabled={props.disabled}
+          onSave={props.onSaveProfile}
+        />
+      ) : null}
     </div>
   );
 }
@@ -258,17 +404,20 @@ export function SourceControlAccountSettings({
   readonly onSaved: () => void;
 }) {
   const gt = useGT();
-  const { hosts } = useEnvironmentSettings(environmentId, (settings) =>
+  const { hosts, vercelTokens } = useEnvironmentSettings(environmentId, (settings) =>
     readHostCredentialSettings(settings, definition.kind),
   );
   const { label } = definition;
+  const [openDefaultProfiles, setOpenDefaultProfiles] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const { cliName } = credentials;
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: `save ${label} account settings`,
   });
   const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const groups = withSavedRuleHosts(groupHostAccounts(auth.accounts ?? []), hosts);
+  const groups = withSavedRuleHosts(groupHostAccounts(auth.accounts ?? []), hosts, vercelTokens);
   const writable = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const identities = credentials.accountRules
@@ -277,20 +426,30 @@ export function SourceControlAccountSettings({
         .map((project) => project.repositoryIdentity)
     : [];
 
-  const save = async (host: string, change: Parameters<typeof nextHostAccountChoices>[2]) => {
+  const save = async (
+    host: string,
+    change: Parameters<typeof nextHostAccountChoices>[2],
+    tokens?: Readonly<Record<string, string>>,
+  ) => {
     setSaving(true);
     const result = await updateSettings({
       environmentId,
       input: {
         patch: {
           sourceControlHosts: {
-            [definition.kind]: { hosts: nextHostAccountChoices(hosts, host, change) },
+            [definition.kind]: {
+              hosts: nextHostAccountChoices(hosts, host, change),
+              // The whole map: other tokens' redaction markers keep their values.
+              ...(tokens === undefined ? {} : { vercelTokens: { ...vercelTokens, ...tokens } }),
+            },
           },
         },
       },
     });
     setSaving(false);
-    if (result._tag === "Success") onSaved();
+    if (result._tag !== "Success") return false;
+    onSaved();
+    return true;
   };
 
   if (groups.length === 0) {
@@ -342,6 +501,33 @@ export function SourceControlAccountSettings({
           credentials.accountRules === true &&
           (group.selectable.length > 1 || overrides.length > 0);
         const candidates = accountRuleCandidates(definition.kind, group.host, identities, choice);
+        const tokenSaved = (rule: string | null) => {
+          const token = vercelTokens[accountProfileKey(group.host, rule)];
+          return token !== undefined && token !== "";
+        };
+        const tokenChange = (rule: string | null, token: VercelTokenChange) =>
+          token === undefined || (token === "" && !tokenSaved(rule))
+            ? undefined
+            : { [accountProfileKey(group.host, rule)]: token };
+        const saveRuleProfile = (
+          kind: "owner" | "repository",
+          name: string,
+          profile: AccountProfile | null,
+          token: VercelTokenChange,
+        ) =>
+          save(
+            group.host,
+            kind === "owner"
+              ? { ownerProfiles: nextAccountProfiles(choice?.ownerProfiles, name, profile) }
+              : {
+                  repositoryProfiles: nextAccountProfiles(
+                    choice?.repositoryProfiles,
+                    name,
+                    profile,
+                  ),
+                },
+            tokenChange(name.toLowerCase(), token),
+          );
         return (
           <div key={group.host} className="grid gap-2">
             <div className="flex items-center justify-between gap-3">
@@ -441,6 +627,54 @@ export function SourceControlAccountSettings({
                 </div>
               </div>
             ) : null}
+            {credentials.accountRules ? (
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-muted-foreground">
+                    <T>Default git identity and Vercel</T>
+                  </span>
+                  <ProfileToggle
+                    name={group.host}
+                    open={openDefaultProfiles.has(group.host)}
+                    onToggle={() =>
+                      setOpenDefaultProfiles((current) => {
+                        const next = new Set(current);
+                        if (!next.delete(group.host)) next.add(group.host);
+                        return next;
+                      })
+                    }
+                  />
+                </div>
+                {openDefaultProfiles.has(group.host) ? (
+                  <div className="rounded-lg border border-border/60 pt-3">
+                    <AccountProfileFields
+                      key={JSON.stringify(choice?.profile ?? {})}
+                      name={group.host}
+                      profile={choice?.profile}
+                      tokenSaved={tokenSaved(null)}
+                      disabled={disabled}
+                      onSave={(profile, token) =>
+                        save(group.host, { profile }, tokenChange(null, token))
+                      }
+                    />
+                    <p className="px-3 pb-3 text-2xs text-muted-foreground">
+                      <T>
+                        Agents and T3 Code&apos;s own commits and pushes use this git name and
+                        email. Agents get the Vercel token as{" "}
+                        <code className="rounded bg-muted px-1 py-px text-2xs">
+                          <Var>{"VERCEL_TOKEN"}</Var>
+                        </code>{" "}
+                        and the team as{" "}
+                        <code className="rounded bg-muted px-1 py-px text-2xs">
+                          <Var>{"T3_VERCEL_SCOPE"}</Var>
+                        </code>
+                        , to pass to <Var>{"vercel --scope"}</Var>. Overrides can set their own.
+                      </T>
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {stalePin ? (
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-warning">
@@ -533,15 +767,47 @@ export function SourceControlAccountSettings({
                           void save(
                             group.host,
                             override.kind === "owner"
-                              ? { owners: nextAccountRules(choice?.owners, override.name, account) }
+                              ? {
+                                  owners: nextAccountRules(choice?.owners, override.name, account),
+                                  // Removing an override takes its profile and token with it.
+                                  ...(account === null
+                                    ? {
+                                        ownerProfiles: nextAccountProfiles(
+                                          choice?.ownerProfiles,
+                                          override.name,
+                                          null,
+                                        ),
+                                      }
+                                    : {}),
+                                }
                               : {
                                   repositories: nextAccountRules(
                                     choice?.repositories,
                                     override.name,
                                     account,
                                   ),
+                                  ...(account === null
+                                    ? {
+                                        repositoryProfiles: nextAccountProfiles(
+                                          choice?.repositoryProfiles,
+                                          override.name,
+                                          null,
+                                        ),
+                                      }
+                                    : {}),
                                 },
+                            account === null ? tokenChange(override.name, "") : undefined,
                           )
+                        }
+                        profile={
+                          (override.kind === "owner"
+                            ? choice?.ownerProfiles
+                            : choice?.repositoryProfiles
+                          )?.[override.name]
+                        }
+                        tokenSaved={tokenSaved(override.name)}
+                        onSaveProfile={(profile, token) =>
+                          saveRuleProfile(override.kind, override.name, profile, token)
                         }
                       />
                     ))}

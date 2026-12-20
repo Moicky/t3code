@@ -203,16 +203,35 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
-        // A GitHub token set on the provider instance itself names who that agent is.
-        const instanceSetsToken = yield* serverSettings.getSettings.pipe(
-          Effect.map((settings) =>
-            (settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []).some(
-              (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
-            ),
+        // A variable set on the provider instance itself wins; a GitHub token there names who
+        // that agent is, so git's credentials that point at the chosen login go too.
+        const instanceSets = yield* serverSettings.getSettings.pipe(
+          Effect.map(
+            (settings) =>
+              new Set(
+                (
+                  settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []
+                ).map((variable) => variable.name),
+              ),
           ),
-          Effect.orElseSucceed(() => false),
+          Effect.orElseSucceed(() => new Set<string>()),
         );
-        const environment = instanceSetsToken ? {} : yield* agentEnvironment.forCheckout(cwd);
+        const instanceSetsToken = instanceSets.has("GH_TOKEN") || instanceSets.has("GITHUB_TOKEN");
+        // Git config entries are numbered, so ours and the instance's never mix.
+        const instanceSetsGitConfig = [...instanceSets].some((name) =>
+          name.startsWith("GIT_CONFIG_"),
+        );
+        const dropped = (name: string) =>
+          instanceSets.has(name) ||
+          (name.startsWith("GIT_CONFIG_") && (instanceSetsToken || instanceSetsGitConfig)) ||
+          (name === "GH_TOKEN" && instanceSetsToken) ||
+          // A team only goes with the token chosen beside it.
+          (name === "T3_VERCEL_SCOPE" && instanceSets.has("VERCEL_TOKEN"));
+        const environment = Object.fromEntries(
+          Object.entries(yield* agentEnvironment.forCheckout(cwd)).filter(
+            ([name]) => !dropped(name),
+          ),
+        );
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),

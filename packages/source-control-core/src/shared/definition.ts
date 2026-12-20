@@ -243,6 +243,19 @@ const AccountRuleKey = TrimmedNonEmptyString.pipe(
   Schema.decodeTo(Schema.String, SchemaTransformation.toLowerCase()),
 );
 
+/**
+ * Who an agent is beyond the CLI login, for the host's default, an owner or a repository. Blank
+ * values read as unset: one bad entry would otherwise fail the whole host's settings to decode.
+ * A Vercel token is a secret, so it lives in `vercelTokens` under `accountProfileKey`.
+ */
+export const AccountProfile = Schema.Struct({
+  gitName: Schema.optionalKey(TrimmedString),
+  gitEmail: Schema.optionalKey(TrimmedString),
+  /** A Vercel team slug or id. */
+  vercelTeam: Schema.optionalKey(TrimmedString),
+});
+export type AccountProfile = typeof AccountProfile.Type;
+
 export const HostAccountChoice = Schema.Struct({
   account: Schema.optionalKey(TrimmedNonEmptyString),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -250,7 +263,69 @@ export const HostAccountChoice = Schema.Struct({
   owners: Schema.optionalKey(Schema.Record(AccountRuleKey, TrimmedNonEmptyString)),
   /** The login that reads one `owner/name` repository, overriding its owner's. */
   repositories: Schema.optionalKey(Schema.Record(AccountRuleKey, TrimmedNonEmptyString)),
+  /** The profile beside `account`, `owners` and `repositories`, with the same precedence. */
+  profile: Schema.optionalKey(AccountProfile),
+  ownerProfiles: Schema.optionalKey(Schema.Record(AccountRuleKey, AccountProfile)),
+  repositoryProfiles: Schema.optionalKey(Schema.Record(AccountRuleKey, AccountProfile)),
 });
+
+/** Where a rule's Vercel token is kept: the host, then the owner or `owner/name` it is for. */
+export function accountProfileKey(host: string, rule: string | null): string {
+  return rule === null ? host : `${host}/${rule}`;
+}
+
+export interface ResolvedAccountProfile {
+  readonly git?: { readonly name: string; readonly email: string };
+  /** `tokenKey` names the `vercelTokens` entry of the rule that set Vercel up. */
+  readonly vercel?: { readonly team?: string; readonly tokenKey: string };
+}
+
+/**
+ * The git identity and Vercel account for a repository, given as `owner/name` or just its
+ * owner. Each comes whole from the most specific rule that sets it, as `hostAccountsFor` picks
+ * the login: the repository's, its owner's, then the host's. Vercel is set by a team or a token.
+ * A host turned off in Settings has none.
+ */
+export function accountProfileFor(
+  settings: {
+    readonly hosts: Readonly<Record<string, HostAccountChoice>>;
+    readonly vercelTokens: Readonly<Record<string, unknown>>;
+  },
+  host: string,
+  repository: string | null | undefined,
+): ResolvedAccountProfile {
+  const choice = Object.hasOwn(settings.hosts, host) ? settings.hosts[host] : undefined;
+  if (choice?.enabled === false) return {};
+  const key = repository?.trim().toLowerCase();
+  const owner = key?.split("/")[0];
+  const own = <V>(record: Readonly<Record<string, V>> | undefined, name: string | undefined) =>
+    name && record && Object.hasOwn(record, name) ? record[name] : undefined;
+  const rules = [
+    { rule: key?.includes("/") ? key : undefined, profile: own(choice?.repositoryProfiles, key) },
+    { rule: owner, profile: own(choice?.ownerProfiles, owner) },
+    { rule: null, profile: choice?.profile },
+  ].filter((entry) => entry.rule !== undefined) as ReadonlyArray<{
+    readonly rule: string | null;
+    readonly profile: AccountProfile | undefined;
+  }>;
+  const hasToken = (rule: string | null) => {
+    const token = own(settings.vercelTokens, accountProfileKey(host, rule));
+    return token !== undefined && token !== "";
+  };
+  const git = rules.find(({ profile }) => profile?.gitName && profile.gitEmail)?.profile;
+  const vercel = rules.find(({ rule, profile }) => profile?.vercelTeam || hasToken(rule));
+  return {
+    ...(git?.gitName && git.gitEmail ? { git: { name: git.gitName, email: git.gitEmail } } : {}),
+    ...(vercel === undefined
+      ? {}
+      : {
+          vercel: {
+            ...(vercel.profile?.vercelTeam ? { team: vercel.profile.vercelTeam } : {}),
+            tokenKey: accountProfileKey(host, vercel.rule),
+          },
+        }),
+  };
+}
 
 /**
  * The logins Settings choose for a repository on a host, given as `owner/name` or just its owner,
@@ -283,6 +358,12 @@ export const hostCredentialSettingsFields = {
     Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
   ),
   tokens: Schema.Record(SourceControlHostName, SettingsSecretValue).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+    secretSetting,
+    Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+  ),
+  /** Each account profile's Vercel token, keyed by `accountProfileKey`. */
+  vercelTokens: Schema.Record(Schema.String, SettingsSecretValue).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
     secretSetting,
     Schema.annotateKey({ providerSettingsForm: { hidden: true } }),

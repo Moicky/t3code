@@ -37,6 +37,7 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
+import * as AgentSourceControlEnvironment from "./AgentSourceControlEnvironment.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { cloneUrlForProtocol, cloneUrlProtocol } from "@t3tools/shared/cloneUrl";
@@ -267,6 +268,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const path = yield* Path.Path;
   const providers = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const asCheckoutAccount = yield* AgentSourceControlEnvironment.makeAsCheckoutAccount;
 
   const ensureConcreteProvider = (input: {
     readonly operation: string;
@@ -636,7 +638,11 @@ export const make = Effect.gen(function* () {
       }
 
       const push = (pushUrl: string) =>
-        git.pushCurrentBranch(input.cwd, null, { remoteName }).pipe(
+        asCheckoutAccount(
+          input.cwd,
+          git.pushCurrentBranch(input.cwd, null, { remoteName }),
+          providerKind,
+        ).pipe(
           Effect.map((result) => ({ branch: result.branch, remoteUrl: pushUrl })),
           Effect.mapError(
             (cause) =>
