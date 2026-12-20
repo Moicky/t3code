@@ -13,6 +13,7 @@ import {
 import {
   IssueTrackerError,
   type IssueInvolvementFilter,
+  type IssueScopeTarget,
   type IssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 
@@ -232,7 +233,7 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return {
+  const tracker = {
     kind: KIND,
     capabilities: CAPABILITIES,
 
@@ -597,5 +598,26 @@ export const make = Effect.gen(function* () {
             : Effect.succeed(toIssueCandidates(repository)),
         ),
       ),
+  } satisfies IssueTrackerApi;
+
+  // Each read and write goes out as the account chosen for its repository, as pull requests do.
+  const asRepositoryAccount =
+    <I extends IssueScopeTarget, A, E>(run: (input: I) => Effect.Effect<A, E>) =>
+    (input: I) =>
+      api.withRepositoryAccount({ host: input.host, repository: input.scope }, run(input));
+
+  return {
+    ...tracker,
+    listIssues: asRepositoryAccount(tracker.listIssues),
+    getIssue: asRepositoryAccount(tracker.getIssue),
+    getIssueLink: asRepositoryAccount(tracker.getIssueLink),
+    getComments: asRepositoryAccount(tracker.getComments),
+    create: asRepositoryAccount(tracker.create),
+    comment: asRepositoryAccount(tracker.comment),
+    update: asRepositoryAccount(tracker.update),
+    setState: asRepositoryAccount(tracker.setState),
+    setReaction: asRepositoryAccount(tracker.setReaction),
+    listTemplates: asRepositoryAccount(tracker.listTemplates),
+    listCandidates: asRepositoryAccount(tracker.listCandidates),
   } satisfies IssueTrackerApi;
 });

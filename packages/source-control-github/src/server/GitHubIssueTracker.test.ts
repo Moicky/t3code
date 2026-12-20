@@ -157,10 +157,10 @@ function transport(httpClient: HttpClient.HttpClient) {
         SourceControlRateLimit.layer,
         Layer.mock(GitHubCredentials.GitHubCredentials)({
           saved: () => Effect.succeedNone,
-          get: (host) =>
+          get: (host, repository) =>
             Effect.succeed({
               host,
-              token: Redacted.make("test-token"),
+              token: Redacted.make(repository ? `token-for-${repository}` : "test-token"),
               source: "gh" as const,
               fingerprint: "test",
             }),
@@ -266,12 +266,14 @@ describe("GitHubIssueTracker", () => {
   it.effect("writes an issue lifecycle without mutating pull requests or foreign comments", () =>
     Effect.gen(function* () {
       const writes: unknown[] = [];
+      const tokens = new Set<string | undefined>();
       let issueState: { state: string; stateReason: string | null } = {
         state: "OPEN",
         stateReason: null,
       };
       const http = HttpClient.make((request) => {
         if (request.body._tag !== "Uint8Array") return Effect.die("Expected a JSON request.");
+        tokens.add(request.headers["authorization"]);
         const text = new TextDecoder().decode(request.body.body);
         let response: unknown = {};
         if (request.url === "https://api.github.com/graphql") {
@@ -443,6 +445,8 @@ describe("GitHubIssueTracker", () => {
         "AddReaction",
         "RemoveReaction",
       ]);
+      // Every read and write went out as the account chosen for the issue's repository.
+      expect([...tokens]).toEqual(["Bearer token-for-acme/web"]);
     }),
   );
 
