@@ -14776,5 +14776,50 @@
   "35191466396e93e0": ["+", ["percent"], " % jetzt"],
   "eb1790e015a8b351": ["+", ["percent"], " % Wird gleich zurückgesetzt"],
   "8e371011c030c973": ["+", ["percent"], " % in ", ["duration"]],
+  "e7aeb10491a317ec": "Vor Limits das Konto wechseln",
+  "2c2e2e47cf0e7566": "Einen Thread zu einem anderen Konto desselben Anbieters verschieben, wenn sein Konto ein Nutzungslimit fast oder ganz erreicht.",
+  "3b830e5b13482b15": "Wechseln bei",
+  "8f9036e4b9277d0d": "Zurückwechseln",
+  "4ed859bc076d8f4c": [
+    "Zu ",
+    ["to"],
+    " gewechselt, nachdem ",
+    ["from"],
+    " sein Nutzungslimit erreicht hat."
+  ],
+  "7ed0f2bfb42bcce5": [
+    "Zu ",
+    ["to"],
+    " gewechselt, nachdem ",
+    ["from"],
+    " sein Nutzungslimit erreicht hat (Zurücksetzung ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Zu ",
+    ["to"],
+    " gewechselt: ",
+    ["from"],
+    " lag bei ",
+    ["percent"],
+    " % seines ",
+    ["window", "select", { "other": "Wochenlimits", "session": "5-Stunden-Limits" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Zu ",
+    ["to"],
+    " gewechselt: ",
+    ["from"],
+    " lag bei ",
+    ["percent"],
+    " % seines ",
+    ["window", "select", { "other": "Wochenlimits", "session": "5-Stunden-Limits" }],
+    " (Zurücksetzung ",
+    ["resetsAt"],
+    ")."
+  ],
+  "61e4ce64c1fc7cbc": "Wechseln bei",
   "69b9a667f6add019": ["Referenz in ", ["source"]]
 }

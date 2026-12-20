@@ -555,6 +555,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("usage quota rate limit reset recover continue")],
   },
   {
+    id: "usage-failover",
+    title: msg("Switch accounts before limits"),
+    to: "/settings/threads",
+    searchTerms: [msg("usage failover quota rate limit account switch threshold weekly 5-hour")],
+  },
+  {
     id: "working-shelf",
     title: msg("Working section"),
     to: "/settings/general",

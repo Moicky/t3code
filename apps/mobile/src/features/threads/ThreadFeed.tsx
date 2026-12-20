@@ -54,6 +54,7 @@ import {
   ThreadMovedDivider,
   ThreadHandoffRow,
   ThreadModelSwitchNote,
+  ThreadProviderSwitchNote,
 } from "./thread-handoff-row";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
@@ -2698,7 +2699,16 @@ function renderFeedEntry(
         ? message.projectedItem.item.modelSwitch
         : undefined;
     const modelSwitchNote = modelSwitch ? (
-      <ThreadModelSwitchNote environmentId={props.environmentId} modelSwitch={modelSwitch} />
+      <>
+        <ThreadModelSwitchNote environmentId={props.environmentId} modelSwitch={modelSwitch} />
+        {message.projectedItem ? (
+          <ThreadProviderSwitchNote
+            environmentId={props.environmentId}
+            threadId={message.projectedItem.sourceThreadId}
+            runId={message.projectedItem.item.runId}
+          />
+        ) : null}
+      </>
     ) : null;
 
     if (isUser && props.workflowOpening?.messageId === message.id) {

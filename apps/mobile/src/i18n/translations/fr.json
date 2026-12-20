@@ -14788,5 +14788,50 @@
   "35191466396e93e0": ["+", ["percent"], " % maintenant"],
   "eb1790e015a8b351": ["+", ["percent"], " % Réinitialisation imminente"],
   "8e371011c030c973": ["+", ["percent"], " % dans ", ["duration"]],
+  "e7aeb10491a317ec": "Changer de compte avant les limites",
+  "2c2e2e47cf0e7566": "Déplace un fil vers un autre compte du même fournisseur quand son compte approche ou atteint une limite d’utilisation.",
+  "3b830e5b13482b15": "Changer à",
+  "8f9036e4b9277d0d": "Revenir",
+  "4ed859bc076d8f4c": [
+    "Passé à ",
+    ["to"],
+    " après que ",
+    ["from"],
+    " a atteint sa limite d’utilisation."
+  ],
+  "7ed0f2bfb42bcce5": [
+    "Passé à ",
+    ["to"],
+    " après que ",
+    ["from"],
+    " a atteint sa limite d’utilisation (réinitialisation ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Passé à ",
+    ["to"],
+    " : ",
+    ["from"],
+    " était à ",
+    ["percent"],
+    " % de sa ",
+    ["window", "select", { "other": "limite hebdomadaire", "session": "limite de 5 heures" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Passé à ",
+    ["to"],
+    " : ",
+    ["from"],
+    " était à ",
+    ["percent"],
+    " % de sa ",
+    ["window", "select", { "other": "limite hebdomadaire", "session": "limite de 5 heures" }],
+    " (réinitialisation ",
+    ["resetsAt"],
+    ")."
+  ],
+  "61e4ce64c1fc7cbc": "Changer à",
   "69b9a667f6add019": ["Référence dans ", ["source"]]
 }

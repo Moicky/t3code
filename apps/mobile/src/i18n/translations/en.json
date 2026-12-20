@@ -14500,5 +14500,44 @@
   "35191466396e93e0": ["+", ["percent"], "% now"],
   "eb1790e015a8b351": ["+", ["percent"], "% Resets momentarily"],
   "8e371011c030c973": ["+", ["percent"], "% in ", ["duration"]],
+  "e7aeb10491a317ec": "Switch accounts before limits",
+  "2c2e2e47cf0e7566": "Move a thread to another account of the same provider when its account nears a usage limit or hits one.",
+  "3b830e5b13482b15": "Switch at",
+  "8f9036e4b9277d0d": "Switch back",
+  "4ed859bc076d8f4c": ["Switched to ", ["to"], " after ", ["from"], " hit its usage limit."],
+  "7ed0f2bfb42bcce5": [
+    "Switched to ",
+    ["to"],
+    " after ",
+    ["from"],
+    " hit its usage limit (resets ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Switched to ",
+    ["to"],
+    ": ",
+    ["from"],
+    " was at ",
+    ["percent"],
+    "% of its ",
+    ["window", "select", { "other": "weekly limit", "session": "5-hour limit" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Switched to ",
+    ["to"],
+    ": ",
+    ["from"],
+    " was at ",
+    ["percent"],
+    "% of its ",
+    ["window", "select", { "other": "weekly limit", "session": "5-hour limit" }],
+    " (resets ",
+    ["resetsAt"],
+    ")."
+  ],
+  "61e4ce64c1fc7cbc": "Switch at",
   "69b9a667f6add019": ["Reference in ", ["source"]]
 }

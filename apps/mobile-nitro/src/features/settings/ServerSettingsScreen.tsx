@@ -53,7 +53,6 @@ import {
   useSettingsScopeFilter,
 } from "./EnvironmentPicker.tsx";
 import {
-  clampAutoSettleDays,
   managedSettingReason,
   planAutoSettleSettingsSync,
   planMobileScopedSettingsClear,
@@ -202,37 +201,61 @@ function AutoSettleDaysField(props: {
   readonly disabled: boolean;
   readonly onValueChange: (value: number) => void;
 }) {
+  const m = useMessages();
+  return (
+    <StepperField
+      {...props}
+      min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+      max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+      step={1}
+      label={m(
+        msg`${plural(
+          { count: props.value },
+          {
+            one: part`${{ count: props.value }} day`,
+            other: part`${{ count: props.value }} days`,
+          },
+        )}`,
+      )}
+      promptTitle={m(msg("Days before auto-settle"))}
+    />
+  );
+}
+
+/** Minus and plus buttons around the value; tapping the value types one in. */
+function StepperField(props: {
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly label: string;
+  readonly promptTitle: string;
+  readonly disabled: boolean;
+  readonly onValueChange: (value: number) => void;
+}) {
   const theme = useTheme();
   const m = useMessages();
-  const canDecrease = !props.disabled && props.value > MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS;
-  const canIncrease = !props.disabled && props.value < MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS;
-  const label = m(
-    msg`${plural(
-      { count: props.value },
-      {
-        one: part`${{ count: props.value }} day`,
-        other: part`${{ count: props.value }} days`,
-      },
-    )}`,
-  );
-  const enterDays = async () => {
+  const clamp = (value: number) => Math.min(props.max, Math.max(props.min, Math.round(value)));
+  const canDecrease = !props.disabled && props.value > props.min;
+  const canIncrease = !props.disabled && props.value < props.max;
+  const enterValue = async () => {
     if (props.disabled) return;
     const raw = await prompt({
-      title: m(msg("Days before auto-settle")),
+      title: props.promptTitle,
       initialValue: String(props.value),
       confirmText: m(msg("Save")),
     });
     if (raw === undefined) return;
     const parsed = Number(raw.trim());
     if (!Number.isFinite(parsed)) return;
-    const clamped = clampAutoSettleDays(parsed);
+    const clamped = clamp(parsed);
     if (clamped !== props.value) props.onValueChange(clamped);
   };
   return (
     <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <Pressable
         onPress={() => {
-          if (canDecrease) props.onValueChange(clampAutoSettleDays(props.value - 1));
+          if (canDecrease) props.onValueChange(clamp(props.value - props.step));
         }}
         layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
         style={{ background: theme.subtle, cornerRadius: 16, opacity: canDecrease ? 1 : 0.4 }}
@@ -240,7 +263,7 @@ function AutoSettleDaysField(props: {
         <Icon name="minus" size={14} color={theme.foreground} />
       </Pressable>
       <Pressable
-        onPress={() => void enterDays()}
+        onPress={() => void enterValue()}
         layout={{
           minWidth: 72,
           height: 32,
@@ -252,12 +275,12 @@ function AutoSettleDaysField(props: {
         style={{ background: theme.subtle, cornerRadius: 10, opacity: props.disabled ? 0.5 : 1 }}
       >
         <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-          {label}
+          {props.label}
         </Text>
       </Pressable>
       <Pressable
         onPress={() => {
-          if (canIncrease) props.onValueChange(clampAutoSettleDays(props.value + 1));
+          if (canIncrease) props.onValueChange(clamp(props.value + props.step));
         }}
         layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
         style={{ background: theme.subtle, cornerRadius: 16, opacity: canIncrease ? 1 : 0.4 }}
@@ -670,6 +693,12 @@ export function ServerSettingsScreen() {
 
   const firstTarget = selectedTargets[0] ?? null;
   const afterDays = autoSettleRef?.settings.sidebarAutoSettleAfterDays ?? null;
+  const failover = (autoSettleRef?.settings ?? reference.settings).usageFailover;
+  const failoverUniform = autoSettleTargets.every(
+    (target) =>
+      target.settings.usageFailover.enabled === failover.enabled &&
+      target.settings.usageFailover.thresholdPercent === failover.thresholdPercent,
+  );
 
   return (
     <View layout={{ flex: 1 }}>
@@ -763,6 +792,50 @@ export function ServerSettingsScreen() {
                     ),
                   ),
                 )}
+                <ToggleRow
+                  title={m(msg("Switch accounts before limits"))}
+                  description={
+                    managed("usageFailover") ??
+                    m(
+                      msg(
+                        "Move a thread to another account of the same provider when its account nears a usage limit or hits one.",
+                      ),
+                    )
+                  }
+                  value={failoverUniform ? failover.enabled : null}
+                  disabled={disabledFor("usageFailover")}
+                  onChange={(value) => write({ usageFailover: { enabled: value } })}
+                />
+                {failover.enabled ? (
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 12,
+                      minHeight: 52,
+                      paddingLeft: 18,
+                      paddingRight: 18,
+                      paddingTop: 8,
+                      paddingBottom: 8,
+                    }}
+                  >
+                    <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+                      {m(msg("Switch at"))}
+                    </Text>
+                    <StepperField
+                      value={failover.thresholdPercent}
+                      min={50}
+                      max={100}
+                      step={5}
+                      label={`${failover.thresholdPercent}%`}
+                      promptTitle={m(msg("Switch at"))}
+                      disabled={disabledFor("usageFailover")}
+                      onValueChange={(value) =>
+                        write({ usageFailover: { thresholdPercent: value } })
+                      }
+                    />
+                  </View>
+                ) : null}
               </GroupedSection>
             ) : null}
             {autoSettleRef !== null ? (
