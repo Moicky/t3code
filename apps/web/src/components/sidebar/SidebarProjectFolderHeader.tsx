@@ -2,9 +2,11 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ContextMenuSource } from "@t3tools/contracts";
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { ChevronDownIcon, PinIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { memo, useState } from "react";
+import { memo, useLayoutEffect, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
@@ -12,12 +14,14 @@ import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
+import {
+  animateSidebarLayoutChanges,
+  resolveSidebarFolderDot,
+  resolveThreadLastVisitedAt,
+} from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-const PROJECT_DRAG_TYPE = "application/x-t3-project-folder";
 
 const FOLDER_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -33,13 +37,23 @@ const FOLDER_DOT_LABEL = {
   working: msg({ context: "project folder status, read after its name" })`, working`,
 } as const;
 
-function folderSection(group: SidebarProjectSnapshot) {
-  return group.archived ? "archived" : group.pinned ? "pinned" : "open";
-}
-
 /** The folder's sidebar tree row; its thread rows name it as their parent. */
 export function sidebarFolderRowId(projectKey: string) {
   return `folder:${projectKey}`;
+}
+
+/** The list items under a folder's heading: its thread rows and its show more row. */
+export function projectFolderBlockRows(heading: Element | null, rowId: string) {
+  const rows: HTMLElement[] = [];
+  const child = `[data-sidebar-parent="${globalThis.CSS.escape(rowId)}"]`;
+  for (
+    let row = heading?.nextElementSibling;
+    row instanceof HTMLElement && row.querySelector(child);
+    row = row.nextElementSibling
+  ) {
+    rows.push(row);
+  }
+  return rows;
 }
 
 /**
@@ -51,9 +65,6 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   group: SidebarProjectSnapshot;
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
-  onDragProject: ((key: string | null) => void) | undefined;
-  draggedProject: SidebarProjectSnapshot | undefined;
-  onDropProject: (group: SidebarProjectSnapshot) => void;
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
@@ -65,15 +76,39 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const gt = useGT();
   const m = useMessages();
   const { group, collapsed, hiddenThreads } = props;
-  const [dragOver, setDragOver] = useState(false);
   const [cutOffName, setCutOffName] = useState<string | null>(null);
-  const canDrop =
-    props.onDragProject &&
-    props.draggedProject &&
-    props.draggedProject !== group &&
-    folderSection(props.draggedProject) === folderSection(group);
-  if (dragOver && !canDrop) setDragOver(false);
   const rowId = sidebarFolderRowId(group.projectKey);
+  const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: rowId,
+    animateLayoutChanges: animateSidebarLayoutChanges,
+  });
+  const offset = transform?.y ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves the folder's rows with its heading in the same frame; through React each move would restyle every row
+  useLayoutEffect(() => {
+    // Thread rows animate transform while any drag runs; the show more row needs its own.
+    for (const row of projectFolderBlockRows(node.current, rowId)) {
+      row.style.transform = offset === null ? "" : `translate3d(0, ${offset}px, 0)`;
+      if (!row.dataset.threadItem) row.style.transition = transition ?? "";
+    }
+  }, [node, rowId, offset, transition]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lifts the dragged folder's rows above the folders it passes
+  useLayoutEffect(() => {
+    if (!isDragging) return;
+    const rows = projectFolderBlockRows(node.current, rowId);
+    for (const row of rows) {
+      Object.assign(row.style, {
+        position: "relative",
+        zIndex: "20",
+        backgroundColor: "var(--color-sidebar)",
+        transition: "none",
+      });
+    }
+    return () => {
+      for (const row of rows) {
+        Object.assign(row.style, { position: "", zIndex: "", backgroundColor: "", transition: "" });
+      }
+    };
+  }, [node, rowId, isDragging]);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const hasHiddenThreads = hiddenThreads.length > 0;
   const dot = hasHiddenThreads
@@ -92,42 +127,20 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const hasCount = collapsed && hiddenThreads.length > 0;
   return (
     <li
+      ref={setNodeRef}
       data-testid="sidebar-project-folder"
-      className="group/project-folder relative mt-2 list-none first:mt-0"
+      className={cn(
+        "group/project-folder relative mt-2 list-none first:mt-0",
+        isDragging && "z-20 bg-sidebar",
+      )}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
     >
       <button
         type="button"
         data-sidebar-row={rowId}
         data-project-folder={group.projectKey}
         aria-expanded={!collapsed}
-        draggable={!!props.onDragProject}
-        onDragStart={(event) => {
-          event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
-          event.dataTransfer.effectAllowed = "move";
-          props.onDragProject?.(group.projectKey);
-        }}
-        onDragEnd={() => props.onDragProject?.(null)}
-        onDragOver={(event) => {
-          if (!canDrop || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-          setDragOver(true);
-        }}
-        onDragLeave={(event) => {
-          if (
-            event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget)
-          )
-            return;
-          setDragOver(false);
-        }}
-        onDrop={(event) => {
-          if (!canDrop || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
-          event.preventDefault();
-          setDragOver(false);
-          props.onDropProject(group);
-        }}
-        data-thread-move-over={dragOver ? "" : undefined}
+        {...listeners}
         onClick={() => props.onToggle(group)}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -137,7 +150,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             contextMenuSourceOf(event),
           );
         }}
-        className="flex h-8 w-full cursor-pointer [&[draggable=true]]:cursor-grab items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-thread-move-over:bg-sidebar-row-hover data-thread-move-over:ring-1 data-thread-move-over:ring-inset data-thread-move-over:ring-primary/70"
+        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-thread-move-over:bg-sidebar-row-hover data-thread-move-over:ring-1 data-thread-move-over:ring-inset data-thread-move-over:ring-primary/70"
       >
         <ProjectFavicon
           project={group}

@@ -88,6 +88,50 @@ export function createFolderCollisionDetection(folder: readonly string[]): Colli
   };
 }
 
+/**
+ * The folder a lifted folder is over. Like a group heading, it picks the slot by its block's
+ * leading edge, since the carried rows stop the heading short of the folders at the content end.
+ * `blocks` are the folders of its section in order, each with its heading and rows' height.
+ */
+export function createProjectFolderCollisionDetection(
+  blocks: ReadonlyArray<{ id: string; height: number }>,
+): CollisionDetection {
+  return ({ active, droppableRects: rects, collisionRect }) => {
+    const start = blocks.findIndex((block) => block.id === active.id);
+    const home = rects.get(active.id);
+    if (start < 0 || !home) return [];
+    const up = collisionRect.top < home.top;
+    const edge = collisionRect.top + (up ? 0 : blocks[start]!.height);
+    let over = active.id;
+    for (
+      let index = start + (up ? -1 : 1);
+      index >= 0 && index < blocks.length;
+      index += up ? -1 : 1
+    ) {
+      const block = blocks[index]!;
+      const rect = rects.get(block.id);
+      if (!rect) break;
+      const middle = rect.top + block.height / 2;
+      if (up ? middle < edge : middle > edge) break;
+      over = block.id;
+    }
+    return [{ id: over }];
+  };
+}
+
+/**
+ * Folders sort by their headings, but each heading carries its rows. So the folders between the
+ * lifted one and its slot step aside by the lifted block's `span`, not by a heading's height.
+ */
+export function createProjectFolderSortingStrategy(span: number): SortingStrategy {
+  return ({ activeIndex, overIndex, index }) =>
+    index > activeIndex && index <= overIndex
+      ? offsetBy(-span)
+      : index < activeIndex && index >= overIndex
+        ? offsetBy(span)
+        : null;
+}
+
 export function restrictBelowSidebarLabel(
   { transform, containerNodeRect, draggingNodeRect }: Parameters<Modifier>[0],
   offset: number,
