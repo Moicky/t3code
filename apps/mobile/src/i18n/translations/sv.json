@@ -14395,5 +14395,50 @@
   "1200e62a6d540c14": [["hop"], " · Inte kontrollerad"],
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
-  "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]]
+  "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
+  "e7aeb10491a317ec": "Byt konto före gränserna",
+  "2c2e2e47cf0e7566": "Flytta en tråd till ett annat konto hos samma leverantör när dess konto närmar sig eller når en användningsgräns.",
+  "3b830e5b13482b15": "Byt vid",
+  "8f9036e4b9277d0d": "Byt tillbaka",
+  "4ed859bc076d8f4c": [
+    "Bytte till ",
+    ["to"],
+    " efter att ",
+    ["from"],
+    " nådde sin användningsgräns."
+  ],
+  "7ed0f2bfb42bcce5": [
+    "Bytte till ",
+    ["to"],
+    " efter att ",
+    ["from"],
+    " nådde sin användningsgräns (återställs ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Bytte till ",
+    ["to"],
+    ": ",
+    ["from"],
+    " låg på ",
+    ["percent"],
+    " % av sin ",
+    ["window", "select", { "other": "veckogräns", "session": "5-timmarsgräns" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Bytte till ",
+    ["to"],
+    ": ",
+    ["from"],
+    " låg på ",
+    ["percent"],
+    " % av sin ",
+    ["window", "select", { "other": "veckogräns", "session": "5-timmarsgräns" }],
+    " (återställs ",
+    ["resetsAt"],
+    ")."
+  ],
+  "61e4ce64c1fc7cbc": "Byt vid"
 }

@@ -50,6 +50,7 @@ import {
   ThreadMovedDivider,
   ThreadHandoffRow,
   ThreadModelSwitchDivider,
+  ThreadProviderSwitchNote,
 } from "./thread-handoff-row";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
@@ -5235,11 +5236,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           !isCompactionCommandFeedEntry(info.item) &&
           info.item.message.projectedItem?.item.type === "user_message" &&
           info.item.message.projectedItem.item.modelSwitch ? (
-            <ThreadModelSwitchDivider
-              environmentId={props.environmentId}
-              modelSwitch={info.item.message.projectedItem.item.modelSwitch}
-              iconColor={iconSubtleColor}
-            />
+            <>
+              <ThreadModelSwitchDivider
+                environmentId={props.environmentId}
+                modelSwitch={info.item.message.projectedItem.item.modelSwitch}
+                iconColor={iconSubtleColor}
+              />
+              <ThreadProviderSwitchNote
+                environmentId={props.environmentId}
+                threadId={info.item.message.projectedItem.sourceThreadId}
+                runId={info.item.message.projectedItem.item.runId}
+              />
+            </>
           ) : null}
           {renderFeedEntry(info, {
             m,

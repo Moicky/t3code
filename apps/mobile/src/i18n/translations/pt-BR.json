@@ -14530,5 +14530,50 @@
   "1200e62a6d540c14": [["hop"], " · Não verificado"],
   "35191466396e93e0": ["+", ["percent"], "% agora"],
   "eb1790e015a8b351": ["+", ["percent"], "% Renova em instantes"],
-  "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]]
+  "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]],
+  "e7aeb10491a317ec": "Trocar de conta antes dos limites",
+  "2c2e2e47cf0e7566": "Move uma thread para outra conta do mesmo provedor quando a conta dela se aproxima de um limite de uso ou o atinge.",
+  "3b830e5b13482b15": "Trocar em",
+  "8f9036e4b9277d0d": "Voltar",
+  "4ed859bc076d8f4c": [
+    "Mudou para ",
+    ["to"],
+    " depois que ",
+    ["from"],
+    " atingiu o limite de uso."
+  ],
+  "7ed0f2bfb42bcce5": [
+    "Mudou para ",
+    ["to"],
+    " depois que ",
+    ["from"],
+    " atingiu o limite de uso (redefine ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Mudou para ",
+    ["to"],
+    ": ",
+    ["from"],
+    " estava em ",
+    ["percent"],
+    "% do ",
+    ["window", "select", { "other": "limite semanal", "session": "limite de 5 horas" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Mudou para ",
+    ["to"],
+    ": ",
+    ["from"],
+    " estava em ",
+    ["percent"],
+    "% do ",
+    ["window", "select", { "other": "limite semanal", "session": "limite de 5 horas" }],
+    " (redefine ",
+    ["resetsAt"],
+    ")."
+  ],
+  "61e4ce64c1fc7cbc": "Trocar em"
 }

@@ -23848,5 +23848,55 @@
   "296b1a38e61a57c8": "Diesen Thread umbenennen",
   "2a508c8aad10c2c4": "Thread nicht geforkt",
   "887192a12b3a7dce": "Dieser Thread konnte nicht geforkt werden.",
-  "bdca7ae5be1b866a": "Eine Nachricht in der Warteschlange kann /fork, /subtask oder /rename nicht ausführen. Entferne den Befehl, um sie zu speichern."
+  "bdca7ae5be1b866a": "Eine Nachricht in der Warteschlange kann /fork, /subtask oder /rename nicht ausführen. Entferne den Befehl, um sie zu speichern.",
+  "4ed859bc076d8f4c": [
+    "Zu ",
+    ["to"],
+    " gewechselt, nachdem ",
+    ["from"],
+    " sein Nutzungslimit erreicht hat."
+  ],
+  "7ed0f2bfb42bcce5": [
+    "Zu ",
+    ["to"],
+    " gewechselt, nachdem ",
+    ["from"],
+    " sein Nutzungslimit erreicht hat (Zurücksetzung ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Zu ",
+    ["to"],
+    " gewechselt: ",
+    ["from"],
+    " lag bei ",
+    ["percent"],
+    " % seines ",
+    ["window", "select", { "other": "Wochenlimits", "session": "5-Stunden-Limits" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Zu ",
+    ["to"],
+    " gewechselt: ",
+    ["from"],
+    " lag bei ",
+    ["percent"],
+    " % seines ",
+    ["window", "select", { "other": "Wochenlimits", "session": "5-Stunden-Limits" }],
+    " (Zurücksetzung ",
+    ["resetsAt"],
+    ")."
+  ],
+  "8f9036e4b9277d0d": "Zurückwechseln",
+  "e7aeb10491a317ec": "Vor Limits das Konto wechseln",
+  "2c2e2e47cf0e7566": "Einen Thread zu einem anderen Konto desselben Anbieters verschieben, wenn sein Konto ein Nutzungslimit fast oder ganz erreicht.",
+  "9c9856d4bbf95cdd": "Kontowechsel auf Standard zurücksetzen",
+  "3b830e5b13482b15": "Wechseln bei",
+  "d9d086cd820218b2": "Wechseln, wenn die 5-Stunden- oder Wochennutzung eines Kontos diesen Anteil erreicht.",
+  "dc384c441b973a26": "Kontoreihenfolge",
+  "fa365b0f1ecd9bc7": "Der Wechsel versucht zuerst die oberen Konten. Er wechselt nie zu einem anderen Anbieter.",
+  "c7c02eabc0948e10": [["driver"], "-Konten, oberstes zuerst"],
+  "af0c1765d7c82c8c": "Nutzung Failover Kontingent Limit Konto wechseln Schwelle wöchentlich 5-Stunden"
 }

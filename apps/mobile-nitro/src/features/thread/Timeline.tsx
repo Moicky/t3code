@@ -116,6 +116,7 @@ import {
   ContextDividerLabel,
   ThreadHandoffRow,
   ThreadModelSwitchDivider,
+  ThreadProviderSwitchNote,
   ThreadMovedDivider,
 } from "./ThreadHandoffRow.tsx";
 import { ViewedImages } from "./ViewedImages.tsx";
@@ -630,6 +631,13 @@ const AutomationMessage = memo(function AutomationMessage(props: {
           modelSwitch={modelSwitch}
         />
       ) : null}
+      {modelSwitch && message.projectedItem ? (
+        <ThreadProviderSwitchNote
+          environmentId={threadRef.environmentId}
+          threadId={message.projectedItem.sourceThreadId}
+          runId={message.projectedItem.item.runId}
+        />
+      ) : null}
       <View layout={USER_OUTER_LAYOUT}>
         <View
           layout={
@@ -776,6 +784,13 @@ const UserMessage = memo(function UserMessage(props: {
         <ThreadModelSwitchDivider
           environmentId={threadRef.environmentId}
           modelSwitch={modelSwitch}
+        />
+      ) : null}
+      {modelSwitch && message.projectedItem ? (
+        <ThreadProviderSwitchNote
+          environmentId={threadRef.environmentId}
+          threadId={message.projectedItem.sourceThreadId}
+          runId={message.projectedItem.item.runId}
         />
       ) : null}
       <View layout={USER_OUTER_LAYOUT}>

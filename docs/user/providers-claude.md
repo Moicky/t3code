@@ -22,7 +22,7 @@ CLAUDE_CONFIG_DIR=~/.claude_personal claude auth login
 
 Add a second Claude instance in **Settings → Providers** (or **Add Claude account** on mobile) pointing **CLAUDE_CONFIG_DIR path** to `~/.claude_personal` (leave empty for the default directory). Always use `CLAUDE_CONFIG_DIR` rather than `HOME` so system keychain paths stay intact.
 
-- Existing threads can only switch between Claude instances sharing the same config directory.
+- Existing threads can switch between Claude instances. Instances sharing a config directory keep the same session; switching to one with another directory continues through a [portable handoff](./portable-handoffs.md). To move threads automatically when an account runs low, see [Switch accounts before limits](./usage.md#switch-accounts-before-limits).
 - Put API keys and endpoint overrides in **Environment variables** (not **Launch arguments**).
 - Paths in `--settings` and `--append-system-prompt-file` expand `~` to the server's home directory; other relative paths resolve from the thread's workspace.
 

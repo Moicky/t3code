@@ -21,6 +21,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
+  type UnifiedSettings,
 } from "@t3tools/contracts";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -131,6 +132,11 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
+import { UsageFailoverOrderList } from "./UsageFailoverOrderList";
+import {
+  applyProviderInstanceSettings,
+  deriveProviderInstanceEntries,
+} from "../../providerInstances";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
@@ -554,6 +560,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
+    ...(!isDefaultUsageFailover(settings.usageFailover) ? [gt`Switch accounts before limits`] : []),
     ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [gt`Snooze options`]
       : []),
@@ -753,6 +760,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
+      usageFailover: DEFAULT_UNIFIED_SETTINGS.usageFailover,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -808,6 +816,13 @@ export function useSettingsRestore(onRestored?: () => void) {
     restoreDefaults,
   };
 }
+
+const isDefaultUsageFailover = (failover: UnifiedSettings["usageFailover"]) =>
+  failover.enabled === DEFAULT_UNIFIED_SETTINGS.usageFailover.enabled &&
+  failover.thresholdPercent === DEFAULT_UNIFIED_SETTINGS.usageFailover.thresholdPercent &&
+  failover.instanceOrder.length === 0;
+
+const USAGE_FAILOVER_THRESHOLDS = [50, 60, 70, 75, 80, 85, 90, 95, 100];
 
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
 
@@ -2200,6 +2215,77 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+        <SettingsRow
+          serverScoped
+          {...setting("usage-failover")}
+          description={gt`Move a thread to another account of the same provider when its account nears a usage limit or hits one.`}
+          settingKeys={["usageFailover"]}
+          resetAction={
+            !isDefaultUsageFailover(settings.usageFailover) ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset account switching to default`}
+                onClick={() =>
+                  updateSettings({ usageFailover: DEFAULT_UNIFIED_SETTINGS.usageFailover })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["usageFailover"]}
+              checked={settings.usageFailover.enabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ usageFailover: { enabled: Boolean(checked) } })
+              }
+              aria-label={gt`Switch accounts before limits`}
+            />
+          }
+        />
+        {settings.usageFailover.enabled ? (
+          <SettingsRow
+            serverScoped
+            settingKeys={["usageFailover"]}
+            title={gt`Switch at`}
+            description={gt`Switch when an account's 5-hour or weekly usage reaches this share.`}
+            control={
+              <Select
+                value={String(settings.usageFailover.thresholdPercent)}
+                onValueChange={(value) =>
+                  updateSettings({ usageFailover: { thresholdPercent: Number(value) } })
+                }
+              >
+                <SelectTrigger size="sm" className="w-full sm:w-28" aria-label={gt`Switch at`}>
+                  <SelectValue>{`${settings.usageFailover.thresholdPercent}%`}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {[
+                    ...new Set([
+                      ...USAGE_FAILOVER_THRESHOLDS,
+                      settings.usageFailover.thresholdPercent,
+                    ]),
+                  ]
+                    .sort((a, b) => a - b)
+                    .map((percent) => (
+                      <SelectItem hideIndicator key={percent} value={String(percent)}>
+                        {`${percent}%`}
+                      </SelectItem>
+                    ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
+        {settings.usageFailover.enabled && connectedEnvironments.length === 1 ? (
+          <UsageFailoverOrderList
+            entries={applyProviderInstanceSettings(
+              deriveProviderInstanceEntries(serverProviders),
+              settings,
+              null,
+            )}
+            instanceOrder={settings.usageFailover.instanceOrder}
+            onChange={(instanceOrder) => updateSettings({ usageFailover: { instanceOrder } })}
+          />
+        ) : null}
       </SettingsSection>
 
       {hasServerTargets ? (

@@ -12,23 +12,39 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  providerSwitchReasonMessage,
+  resolveProviderSwitch,
+  resolveProviderSwitchBack,
+} from "@t3tools/client-runtime/usage-failover";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope, resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ModelSelection,
   OrchestrationV2ModelSwitch,
   OrchestrationV2ProjectedTurnItem,
   ProviderInstanceId,
+  RunId,
   ServerProvider,
+  ThreadId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
-import { environmentThreadDetails } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { useEnvironmentScope } from "../../state/session";
+import { Button } from "../../components/ui/Button";
+import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
@@ -152,14 +168,21 @@ export function ThreadHandoffRow(props: {
   if (item.type !== "handoff" || endpoints === null) return null;
   const color = item.status === "failed" ? "#e11d48" : props.iconColor;
   return (
-    <ThreadHandoffDivider
-      environmentId={props.environmentId}
-      endpoints={endpoints}
-      iconColor={color}
-      surfaceColor={props.surfaceColor}
-      label={gt`Context handoff`}
-      failed={item.status === "failed"}
-    />
+    <>
+      <ThreadHandoffDivider
+        environmentId={props.environmentId}
+        endpoints={endpoints}
+        iconColor={color}
+        surfaceColor={props.surfaceColor}
+        label={gt`Context handoff`}
+        failed={item.status === "failed"}
+      />
+      <ThreadProviderSwitchNote
+        environmentId={props.environmentId}
+        threadId={props.projectedItem.sourceThreadId}
+        runId={item.runId}
+      />
+    </>
   );
 }
 
@@ -270,5 +293,94 @@ function HandoffEndpoint(props: {
         {label}
       </Text>
     </Pressable>
+  );
+}
+
+function providerSwitchAtom(environmentId: EnvironmentId, threadId: ThreadId, runId: RunId | null) {
+  let previous: ReturnType<typeof resolveProviderSwitch> = null;
+  const ref = scopeThreadRef(environmentId, threadId);
+  return Atom.make((get) => {
+    const projection = get(environmentThreadDetails.threadAtom(ref))?.projection;
+    const next = resolveProviderSwitch(projection?.runs ?? [], runId);
+    // Run activity changes frequently; only the switch affects this note.
+    if (JSON.stringify(next) !== JSON.stringify(previous)) previous = next;
+    return previous;
+  });
+}
+
+/** Why usage failover moved run `runId` to another account, with a way back while it holds. */
+export function ThreadProviderSwitchNote(props: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  runId: RunId | null;
+}) {
+  const switchAtom = useMemo(
+    () => providerSwitchAtom(props.environmentId, props.threadId, props.runId),
+    [props.environmentId, props.threadId, props.runId],
+  );
+  const change = useAtomValue(switchAtom);
+  if (change === null) return null;
+  return <ProviderSwitchNote {...props} {...change} />;
+}
+
+function ProviderSwitchNote(props: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  reason: NonNullable<ReturnType<typeof resolveProviderSwitch>>["reason"];
+  toInstanceId: ProviderInstanceId;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId, reason } = props;
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const ref = scopeThreadRef(environmentId, props.threadId);
+  const thread = useAtomValue(environmentThreadShells.quietThreadShellAtom(ref));
+  const mayOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const formatTime = useMessageTimeFormatter();
+  const nameOf = (instanceId: ProviderInstanceId) => {
+    const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+    return provider ? resolveProviderInstanceDisplayName(provider) : instanceId;
+  };
+  const resetsAt = reason.resetsAt === undefined ? null : formatTime(reason.resetsAt);
+  const switchBack =
+    mayOperate && thread
+      ? resolveProviderSwitchBack({
+          fromInstanceId: reason.fromInstanceId,
+          toInstanceId: props.toInstanceId,
+          thread: { modelSelection: thread.modelSelection, activeRunId: thread.source.activeRunId },
+          providers,
+        })
+      : null;
+  return (
+    <View className="mb-3 items-center gap-2 px-4">
+      <Text className="text-center text-xs text-foreground-muted">
+        {m(
+          providerSwitchReasonMessage(
+            reason,
+            { from: nameOf(reason.fromInstanceId), to: nameOf(props.toInstanceId) },
+            resetsAt,
+          ),
+        )}
+      </Text>
+      {switchBack ? (
+        <Button
+          label={gt`Switch back`}
+          tone="secondary"
+          size="compact"
+          disabled={switchBack.disabled}
+          onPress={() =>
+            void runAtomCommand(
+              appAtomRegistry,
+              threadEnvironment.setModelSelection,
+              {
+                environmentId,
+                input: { threadId: props.threadId, modelSelection: switchBack.selection },
+              },
+              { label: "switch back", reportFailure: true, reportDefect: true },
+            )
+          }
+        />
+      ) : null}
+    </View>
   );
 }

@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { AutoSettleDaysField } from "./components/AutoSettleDaysField";
+import { NumberField } from "../../components/ui/NumberField";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
@@ -208,11 +209,18 @@ export function AutoSettleSettingsRows(props: {
   }
 
   const writeToAll = (
-    patch: Partial<AutoSettleSettings> & {
-      autoResumeLimitedThreads?: boolean;
-      snoozeLimitedThreads?: boolean;
-    },
+    patch: Partial<AutoSettleSettings> &
+      Pick<
+        ServerSettingsPatch,
+        "autoResumeLimitedThreads" | "snoozeLimitedThreads" | "usageFailover"
+      >,
   ) => props.write(patch);
+  const failover = referenceSettings.usageFailover;
+  const failoverUniform = displayTargets.every(
+    (target) =>
+      target.settings.usageFailover.enabled === failover.enabled &&
+      target.settings.usageFailover.thresholdPercent === failover.thresholdPercent,
+  );
 
   const { patch: autoSettlePatch, mismatches } = planAutoSettleSettingsSync(
     {
@@ -253,6 +261,33 @@ export function AutoSettleSettingsRows(props: {
             disabled={disabledFor("snoozeLimitedThreads")}
             onValueChange={(value) => writeToAll({ snoozeLimitedThreads: value })}
           />
+          <SettingsSwitchRow
+            icon="arrow.left.arrow.right"
+            label={gt`Switch accounts before limits`}
+            subtitle={gt`Move a thread to another account of the same provider when its account nears a usage limit or hits one.`}
+            value={failoverUniform ? failover.enabled : null}
+            disabled={disabledFor("usageFailover")}
+            onValueChange={(value) => writeToAll({ usageFailover: { enabled: value } })}
+          />
+          {failover.enabled ? (
+            <View className="flex-row items-center gap-4 px-4 py-4 android:min-h-14 android:py-3">
+              <View className="w-[22px] android:w-6" />
+              <Text className="flex-1 text-foreground text-lg android:text-base">
+                <T>Switch at</T>
+              </Text>
+              <NumberField
+                value={failover.thresholdPercent}
+                min={50}
+                max={100}
+                label={gt`Switch at`}
+                formatValue={(value) => `${value}%`}
+                disabled={disabledFor("usageFailover")}
+                onValueChange={(value) =>
+                  writeToAll({ usageFailover: { thresholdPercent: value } })
+                }
+              />
+            </View>
+          ) : null}
         </SettingsSection>
       ) : null}
       <SettingsSection title={gt`Auto-settle`}>

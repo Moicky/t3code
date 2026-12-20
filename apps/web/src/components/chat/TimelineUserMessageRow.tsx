@@ -53,7 +53,7 @@ import {
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
-import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
+import { FreshSessionRow, ProviderSwitchReasonRow, useModelSwitchNote } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -421,6 +421,15 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
       ) : (
         <UserTimelineRow row={row} note={note} />
       )}
+      {/* A switch with a context handoff shows its reason on the handoff row instead. */}
+      {modelSwitch && item?.type === "user_message" ? (
+        <ProviderSwitchReasonRow
+          environmentId={ctx.activeThreadEnvironmentId}
+          threadId={item.threadId}
+          runId={item.runId}
+          runs={ctx.runs}
+        />
+      ) : null}
     </>
   );
 }

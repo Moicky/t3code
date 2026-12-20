@@ -23469,5 +23469,49 @@
   "296b1a38e61a57c8": "Rename this thread",
   "2a508c8aad10c2c4": "Thread not forked",
   "887192a12b3a7dce": "Could not fork this thread.",
-  "bdca7ae5be1b866a": "A queued message can't run /fork, /subtask or /rename. Remove the command to save it."
+  "bdca7ae5be1b866a": "A queued message can't run /fork, /subtask or /rename. Remove the command to save it.",
+  "4ed859bc076d8f4c": ["Switched to ", ["to"], " after ", ["from"], " hit its usage limit."],
+  "7ed0f2bfb42bcce5": [
+    "Switched to ",
+    ["to"],
+    " after ",
+    ["from"],
+    " hit its usage limit (resets ",
+    ["resetsAt"],
+    ")."
+  ],
+  "5952c63677762b97": [
+    "Switched to ",
+    ["to"],
+    ": ",
+    ["from"],
+    " was at ",
+    ["percent"],
+    "% of its ",
+    ["window", "select", { "other": "weekly limit", "session": "5-hour limit" }],
+    "."
+  ],
+  "fa69c048917d0e5a": [
+    "Switched to ",
+    ["to"],
+    ": ",
+    ["from"],
+    " was at ",
+    ["percent"],
+    "% of its ",
+    ["window", "select", { "other": "weekly limit", "session": "5-hour limit" }],
+    " (resets ",
+    ["resetsAt"],
+    ")."
+  ],
+  "8f9036e4b9277d0d": "Switch back",
+  "e7aeb10491a317ec": "Switch accounts before limits",
+  "2c2e2e47cf0e7566": "Move a thread to another account of the same provider when its account nears a usage limit or hits one.",
+  "9c9856d4bbf95cdd": "Reset account switching to default",
+  "3b830e5b13482b15": "Switch at",
+  "d9d086cd820218b2": "Switch when an account's 5-hour or weekly usage reaches this share.",
+  "dc384c441b973a26": "Account order",
+  "fa365b0f1ecd9bc7": "Failover tries the accounts at the top first. It never switches to another provider.",
+  "c7c02eabc0948e10": [["driver"], " accounts, tried first at the top"],
+  "af0c1765d7c82c8c": "usage failover quota rate limit account switch threshold weekly 5-hour"
 }

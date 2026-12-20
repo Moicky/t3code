@@ -5,7 +5,7 @@ import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
 import { use, type ReactNode } from "react";
-import { useThreadShell, useProject } from "../../state/entities";
+import { useQuietThreadShell, useThreadShell, useProject } from "../../state/entities";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
@@ -15,7 +15,10 @@ import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useEnvironmentScope } from "../../state/session";
 import {
   EMPTY_SERVER_PROVIDERS,
   providersIgnoringCheckedAtAtom,
@@ -28,6 +31,11 @@ import * as DateTime from "effect/DateTime";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogButton, WorkLogRow } from "./WorkLog";
 import {
+  providerSwitchReasonMessage,
+  resolveProviderSwitch,
+  resolveProviderSwitchBack,
+} from "@t3tools/client-runtime/usage-failover";
+import {
   resolveHandoffEndpoints,
   type HandoffEndpoints,
   type HandoffTimelineRun,
@@ -38,6 +46,7 @@ import {
   subagentCardDetail,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
+  AuthOrchestrationOperateScope,
   ProviderDriverKind,
   type ModelSelection,
   type OrchestrationV2ModelSwitch,
@@ -50,6 +59,7 @@ import {
   type ThreadId,
   type EnvironmentId,
   type NodeId,
+  type RunId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -76,7 +86,7 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
-import { formatShortTimestamp } from "../../timestampFormat";
+import { formatShortTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
@@ -130,11 +140,19 @@ export function V2LifecycleRow(props: {
   }
   if (item.type === "handoff") {
     return (
-      <EnvironmentHandoffRow
-        environmentId={props.environmentId}
-        endpoints={resolveHandoffEndpoints(item, props.runs)}
-        failed={item.status === "failed"}
-      />
+      <>
+        <EnvironmentHandoffRow
+          environmentId={props.environmentId}
+          endpoints={resolveHandoffEndpoints(item, props.runs)}
+          failed={item.status === "failed"}
+        />
+        <ProviderSwitchReasonRow
+          environmentId={props.environmentId}
+          threadId={item.threadId}
+          runId={item.runId}
+          runs={props.runs}
+        />
+      </>
     );
   }
   if (item.type === "fork") {
@@ -789,6 +807,92 @@ function EnvironmentHandoffRow({
 }) {
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   return <HandoffRow {...props} environmentId={environmentId} providers={providers} />;
+}
+
+/** Why usage failover moved run `runId` to another account, with a way back while it holds. */
+export function ProviderSwitchReasonRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly runs: ReadonlyArray<HandoffTimelineRun>;
+}) {
+  const change = resolveProviderSwitch(props.runs, props.runId);
+  if (change === null) return null;
+  return (
+    <ProviderSwitchReason
+      environmentId={props.environmentId}
+      threadId={props.threadId}
+      reason={change.reason}
+      toInstanceId={change.toInstanceId}
+    />
+  );
+}
+
+function ProviderSwitchReason(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly reason: NonNullable<HandoffTimelineRun["providerSwitchReason"]>;
+  readonly toInstanceId: ProviderInstanceId;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId, reason } = props;
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const timestampFormat = useClientSettings((client) => client.timestampFormat);
+  const thread = useQuietThreadShell(scopeThreadRef(environmentId, props.threadId));
+  const mayOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const setModelSelection = useOrchestrationCommand(threadEnvironment.setModelSelection, {
+    label: "switch back",
+  });
+  const derived = deriveProviderInstanceEntries(providers);
+  const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
+  const nameOf = (instanceId: ProviderInstanceId) =>
+    entries.find((entry) => entry.instanceId === instanceId)?.displayName ?? instanceId;
+  const text = m(
+    providerSwitchReasonMessage(
+      reason,
+      { from: nameOf(reason.fromInstanceId), to: nameOf(props.toInstanceId) },
+      reason.resetsAt === undefined
+        ? null
+        : formatUpcomingTimestamp(reason.resetsAt, timestampFormat, undefined, undefined, m),
+    ),
+  );
+  const switchBack = mayOperate
+    ? resolveProviderSwitchBack({
+        fromInstanceId: reason.fromInstanceId,
+        toInstanceId: props.toInstanceId,
+        thread:
+          thread === null
+            ? null
+            : { modelSelection: thread.modelSelection, activeRunId: thread.source.activeRunId },
+        providers,
+      })
+    : null;
+  return (
+    <WorkLogRow
+      icon={<span aria-hidden className="size-4" />}
+      label={<span className="text-xs text-muted-foreground">{text}</span>}
+      wrapLabel
+      trailing={
+        switchBack ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={switchBack.disabled}
+            onClick={() =>
+              void setModelSelection({
+                environmentId,
+                input: { threadId: props.threadId, modelSelection: switchBack.selection },
+              })
+            }
+          >
+            {gt`Switch back`}
+          </Button>
+        ) : null
+      }
+    />
+  );
 }
 
 /** Marks where `/clear` or an automation started a new provider session in this thread. */

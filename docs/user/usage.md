@@ -43,6 +43,15 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
   - Pure API-key accounts generally do not report subscription limits.
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
+## Switch accounts before limits
+
+With several accounts of the same provider signed in (for example two Claude accounts), turn on **Settings → Threads → Switch accounts before limits** to keep threads running when one account runs low.
+
+- **When it switches**: Before a turn starts, if the thread's account is at or over the **Switch at** share (default 90%) of its 5-hour or weekly limit, or right after the account hits a usage limit. Monthly spend caps never trigger it, and it does not switch while the thread still has background work running.
+- **Where it goes**: Another signed-in, enabled account of the same provider that is under the threshold. It never moves a thread to a different provider. Set which account to try first under **Account order** (web/desktop, when one environment is selected); unlisted accounts follow in the provider list order. Accounts that do not report limits switch only when they hit a usage limit.
+- **What you see**: The conversation shows which account the thread moved to and why. Accounts with separate config folders continue through a [portable handoff](./portable-handoffs.md).
+- **Undo it**: Press **Switch back** on that row while the thread is idle. Switch back sticks until that account's limit resets or it hits a hard limit.
+
 ## Connect a CLIProxyAPI hub
 
 Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.
