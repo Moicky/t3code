@@ -19924,6 +19924,16 @@
   "ca77d995e6f1d5a0": [["label"], " auf ", ["host"], " verwenden"],
   "c8725cc6e6144255": [["label"], "-Konto für ", ["host"]],
   "988c50e4064bcff2": ["Konto ", ["number"]],
+  "0b1f4ac4110c3d49": "Git-Name",
+  "ff6695cf09463606": ["Git-Name für ", ["name"]],
+  "0f0f30509228b474": "Git-E-Mail",
+  "f39e08784d5c4eef": ["Git-E-Mail für ", ["name"]],
+  "863e87fdd67efc99": "Vercel-Team",
+  "654681268f0067c9": ["Vercel-Team für ", ["name"]],
+  "bca8a6cd28748da8": "Vercel-Token: gesetzt",
+  "c1e06138e8edf2e2": "Vercel-Token: nicht gesetzt",
+  "9b9c5369b9262adb": ["Vercel-Token für ", ["name"]],
+  "ae68001a8e2c8efb": ["Git-Identität und Vercel für ", ["name"]],
   "b3951900097e0820": [
     "Melde dich mit",
     " ",
@@ -19978,6 +19988,19 @@
       "v": "v"
     },
     "-Konto"
+  ],
+  "6c1a2bb7d1134743": "Standard-Git-Identität und Vercel",
+  "0c5787b09bb1e6ff": [
+    "Agents sowie die Commits und Pushes von T3 Code selbst verwenden diesen Git-Namen und diese E-Mail. Agents erhalten das Vercel-Token als",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "und das Team als",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", zur Übergabe an ",
+    { "i": 5, "v": "v" },
+    ". Overrides können eigene Werte setzen."
   ],
   "a39c8877c3a33fbc": [
     "Die gewählte Anmeldung ist nicht mehr angemeldet, daher wird die aktive ",
@@ -23849,6 +23872,8 @@
   "a21254b9f28477f8": [["label"], " Konto für ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Standard",
+  "b839b8eab2b93208": "Setze Git-Name und E-Mail beide oder keines von beiden.",
+  "d09d713ff853199b": "Vercel-Token entfernen",
   "9074ac3bf0bf490a": [
     "Diese Anmeldung ist nicht mehr angemeldet, daher verwendet ",
     { "i": 1, "v": "v" },

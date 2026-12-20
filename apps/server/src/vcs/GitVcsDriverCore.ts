@@ -1812,6 +1812,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...unsetInheritedRepositoryEnv(hostEnv, hostPlatform),
           // Concurrent status polls must not take index.lock to save refreshed indexes.
           GIT_OPTIONAL_LOCKS: "0",
+          ...(input.pushes ? yield* GitVcsDriver.AccountEnvironment : {}),
           ...input.env,
           ...trace2Monitor.env,
         };
@@ -6137,6 +6138,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     Effect.void,
                 };
           const result = yield* executeGit("GitVcsDriver.commit.commit", cwd, args, {
+            env: yield* GitVcsDriver.AccountEnvironment,
             maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
             stdin: selection?.stdin,
             ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

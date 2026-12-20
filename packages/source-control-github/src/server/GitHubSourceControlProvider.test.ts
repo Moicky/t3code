@@ -911,6 +911,7 @@ it("reports every gh login and leads with the account Settings pin", () => {
   const auth = GitHubSourceControlProvider.parseGitHubAuth(multiAccountStatus(), {
     hosts: { "github.com": { account: "work", enabled: true } },
     tokens: {},
+    vercelTokens: {},
     signIns: {},
   });
   assert.deepStrictEqual(auth.account, Option.some("work"));

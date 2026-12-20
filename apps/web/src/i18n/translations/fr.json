@@ -19951,6 +19951,16 @@
   "ca77d995e6f1d5a0": ["Utiliser ", ["label"], " sur ", ["host"]],
   "c8725cc6e6144255": ["Compte ", ["label"], " pour ", ["host"]],
   "988c50e4064bcff2": ["Compte ", ["number"]],
+  "0b1f4ac4110c3d49": "Nom Git",
+  "ff6695cf09463606": ["Nom Git pour ", ["name"]],
+  "0f0f30509228b474": "E-mail Git",
+  "f39e08784d5c4eef": ["E-mail Git pour ", ["name"]],
+  "863e87fdd67efc99": "Équipe Vercel",
+  "654681268f0067c9": ["Équipe Vercel pour ", ["name"]],
+  "bca8a6cd28748da8": "Jeton Vercel : défini",
+  "c1e06138e8edf2e2": "Jeton Vercel : non défini",
+  "9b9c5369b9262adb": ["Jeton Vercel pour ", ["name"]],
+  "ae68001a8e2c8efb": ["Identité Git et Vercel pour ", ["name"]],
   "b3951900097e0820": [
     "Connectez-vous avec",
     " ",
@@ -20005,6 +20015,19 @@
       "v": "v"
     },
     " actif"
+  ],
+  "6c1a2bb7d1134743": "Identité Git et Vercel par défaut",
+  "0c5787b09bb1e6ff": [
+    "Les agents ainsi que les commits et pushes de T3 Code utilisent ce nom et cet e-mail Git. Les agents reçoivent le jeton Vercel sous",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "et l’équipe sous",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", à passer à ",
+    { "i": 5, "v": "v" },
+    ". Les exceptions peuvent définir les leurs."
   ],
   "a39c8877c3a33fbc": [
     "L’identifiant choisi n’est plus connecté, l’identifiant ",
@@ -23886,6 +23909,8 @@
   "a21254b9f28477f8": ["Compte ", ["label"], " pour ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Par défaut (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Par défaut",
+  "b839b8eab2b93208": "Définissez le nom et l’e-mail Git, ou aucun des deux.",
+  "d09d713ff853199b": "Effacer le jeton Vercel",
   "9074ac3bf0bf490a": [
     "Cet identifiant n’est plus connecté, ",
     { "i": 1, "v": "v" },

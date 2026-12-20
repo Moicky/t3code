@@ -62,6 +62,15 @@ import {
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
+/**
+ * Variables a commit or push T3 Code runs itself adds, such as the git identity and credentials
+ * an account rule chose for the repository. Set around the call by whoever knows the rule.
+ */
+export const AccountEnvironment = Context.Reference<Readonly<Record<string, string>>>(
+  "t3/vcs/GitVcsDriver/AccountEnvironment",
+  { defaultValue: () => ({}) },
+);
+
 export interface ExecuteGitInput {
   readonly operation: string;
   readonly cwd: string;

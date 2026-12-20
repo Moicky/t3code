@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   emptyHostAccountGroup,
   newOverrideAccount,
+  nextAccountProfiles,
   nextAccountRules,
   nextHostAccountChoices,
   withSavedRuleHosts,
@@ -42,10 +43,26 @@ describe("account rules", () => {
       },
     });
 
-    const cleared = nextHostAccountChoices(pinned, "github.com", {
+    // A profile alone keeps the host, blank fields dropped; clearing it lets the host go.
+    const ownerProfiles = nextAccountProfiles(undefined, "Acme", {
+      gitName: "Acme",
+      gitEmail: "me@acme.test",
+      vercelTeam: " ",
+    });
+    const profiled = nextHostAccountChoices(pinned, "github.com", {
       account: null,
       owners: nextAccountRules(owners, "acme", null),
       repositories: nextAccountRules(repositories, "acme/handbook", null),
+      ownerProfiles,
+    });
+    expect(profiled).toEqual({
+      "github.com": {
+        enabled: true,
+        ownerProfiles: { acme: { gitName: "Acme", gitEmail: "me@acme.test" } },
+      },
+    });
+    const cleared = nextHostAccountChoices(profiled, "github.com", {
+      ownerProfiles: nextAccountProfiles(ownerProfiles, "acme", null),
     });
     expect(cleared).toEqual({});
   });
@@ -63,14 +80,19 @@ describe("account rules", () => {
 });
 
 describe("withSavedRuleHosts", () => {
-  it("keeps a host gh no longer lists while it has rules, so they can be cleared", () => {
+  it("keeps a host gh no longer lists while it has rules or a token, so they can be cleared", () => {
     const discovered = [{ ...emptyHostAccountGroup("github.com"), selectable: ["personal"] }];
     expect(
-      withSavedRuleHosts(discovered, {
-        "github.com": { enabled: true, owners: { acme: "work" } },
-        "ghe.acme.test": { enabled: true, repositories: { "acme/web": "work" } },
-        "ghe.other.test": { enabled: true, account: "pinned" },
-      }).map((group) => group.host),
-    ).toEqual(["github.com", "ghe.acme.test"]);
+      withSavedRuleHosts(
+        discovered,
+        {
+          "github.com": { enabled: true, owners: { acme: "work" } },
+          "ghe.acme.test": { enabled: true, repositories: { "acme/web": "work" } },
+          "ghe.other.test": { enabled: true, account: "pinned" },
+          "ghe.profiled.test": { enabled: true, profile: { vercelTeam: "team" } },
+        },
+        { "ghe.token.test/acme": "••••••", "ghe.cleared.test": "" },
+      ).map((group) => group.host),
+    ).toEqual(["github.com", "ghe.acme.test", "ghe.profiled.test", "ghe.token.test"]);
   });
 });

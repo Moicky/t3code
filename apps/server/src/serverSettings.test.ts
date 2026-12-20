@@ -920,7 +920,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const saved = yield* serverSettings.updateSettings({
           sourceControlHosts: {
             bitbucket: { email: "me@example.com", accessToken: "bb-access" },
-            github: { tokens: { "github.com": "ghp_dotcom", "ghe.acme.test": "ghp_ghe" } },
+            github: {
+              tokens: { "github.com": "ghp_dotcom", "ghe.acme.test": "ghp_ghe" },
+              vercelTokens: { "github.com/acme": "vercel-acme" },
+            },
           },
         });
         assert.deepEqual(saved.sourceControlHosts.bitbucket, {
@@ -928,7 +931,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           accessToken: "bb-access",
         });
         const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
-        for (const secret of ["bb-access", "ghp_dotcom", "ghp_ghe"]) assert.notInclude(raw, secret);
+        for (const secret of ["bb-access", "ghp_dotcom", "ghp_ghe", "vercel-acme"]) {
+          assert.notInclude(raw, secret);
+        }
         assert.include(raw, "me@example.com");
 
         const forClient = ServerSettingsModule.redactServerSettingsForClient(saved, {
@@ -937,6 +942,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.equal(forClient.bitbucket?.email, "me@example.com");
         assert.notInclude(String(forClient.bitbucket?.accessToken), "bb-access");
         assert.isAbove(String(forClient.bitbucket?.accessToken).length, 0);
+        assert.notInclude(JSON.stringify(forClient.github), "vercel-acme");
+        assert.hasAllKeys(forClient.github?.vercelTokens, ["github.com/acme"]);
 
         yield* serverSettings.updateSettings({ sourceControlHosts: forClient });
         yield* serverSettings.updateSettings({

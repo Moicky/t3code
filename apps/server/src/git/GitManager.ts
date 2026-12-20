@@ -105,6 +105,7 @@ import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDr
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
 import type { ChangeRequest } from "@t3tools/contracts";
 
@@ -914,6 +915,7 @@ function toPullRequestHeadRemoteInfo(pr: {
 export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
+  const asCheckoutAccount = yield* AgentSourceControlEnvironment.makeAsCheckoutAccount;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
@@ -1082,7 +1084,10 @@ export const make = Effect.gen(function* () {
     branch: string | null,
     expectedBranch?: string,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
+    const result = yield* asCheckoutAccount(
+      cwd,
+      gitCore.pushCurrentBranch(cwd, branch, { expectedBranch }),
+    );
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -3061,8 +3066,9 @@ export const make = Effect.gen(function* () {
             },
           }
         : null;
-    const committed = yield* gitCore
-      .commit(cwd, suggestion.subject, suggestion.body, {
+    const committed = yield* asCheckoutAccount(
+      cwd,
+      gitCore.commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
         ...(expectedBranch !== undefined ? { expectedBranch } : {}),
         stage: {
@@ -3070,8 +3076,8 @@ export const make = Effect.gen(function* () {
           ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
         },
         ...(commitProgress ? { progress: commitProgress } : {}),
-      })
-      .pipe(Effect.catchTags({ GitNothingToCommitError: () => Effect.succeed(null) }));
+      }),
+    ).pipe(Effect.catchTags({ GitNothingToCommitError: () => Effect.succeed(null) }));
     if (!committed) {
       return { status: "skipped_no_changes" as const };
     }
@@ -3461,29 +3467,30 @@ export const make = Effect.gen(function* () {
           })
         : gitCore.writeConfigValue({ cwd, key: pushRemoteKey, value: previousPushRemote });
     }).pipe(Effect.ignore);
-    yield* gitCore
-      .execute({
+    yield* asCheckoutAccount(
+      cwd,
+      gitCore.execute({
         operation: "GitManager.openPrivatePullRequest.push",
         cwd,
         args: ["push", "--", remoteName, `refs/heads/${branch}:refs/heads/${branch}`],
         timeoutMs: null,
         pushes: true,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            pushHooksUnapproved(branch, cause) ??
-            fail(
-              "push-failed",
-              `Could not push ${branch} to ${companion.repository}: ${cause.detail}`,
-              cause,
-            ),
-        ),
-        Effect.tapError((error) =>
-          error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
-        ),
-        Effect.tapError(() => invalidateStatus(cwd)),
-      );
+      }),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          pushHooksUnapproved(branch, cause) ??
+          fail(
+            "push-failed",
+            `Could not push ${branch} to ${companion.repository}: ${cause.detail}`,
+            cause,
+          ),
+      ),
+      Effect.tapError((error) =>
+        error._tag === "GitPushHooksUnapprovedError" ? restorePushRemote : Effect.void,
+      ),
+      Effect.tapError(() => invalidateStatus(cwd)),
+    );
     const afterPush = notOpenedAfter({
       cwd,
       branch,
