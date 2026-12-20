@@ -1,12 +1,19 @@
+import { gitConfigEntriesEnv } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import {
+  requireSettingsSecretLiteral,
+  type ServerSettings,
+  type SettingsSecretValue,
+} from "@t3tools/contracts";
+import {
+  accountProfileFor,
   hostAccountsFor,
   readSourceControlHostSettings,
 } from "@t3tools/source-control-core/shared/definition";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type * as Redacted from "effect/Redacted";
+import * as Redacted from "effect/Redacted";
 
 import * as GitHubClient from "../shared/definition.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -18,15 +25,42 @@ import {
 const NONE: Readonly<Record<string, Redacted.Redacted<string>>> = {};
 
 /**
- * `GH_TOKEN` for an agent in a checkout whose repository Settings read as a chosen `gh` login,
- * so the agent's own `gh` acts as that account too. Only on github.com and GHE.com: gh sends
- * `GH_TOKEN` to whatever such host a command names, while an Enterprise Server keeps gh's own
- * per-host login. A saved or environment token outranks the choice and is never handed over.
+ * Git's credential config for `host`, appended to the config `inherited` already passes git: the
+ * helpers the user's config lists are reset to gh's, which hands git `GH_TOKEN`, so a push over
+ * HTTPS acts as `login`.
+ */
+export function gitCredentialEnvironment(
+  host: string,
+  login: string,
+  inherited: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Record<string, string> {
+  const entries = gitConfigEntriesEnv(
+    inherited,
+    [
+      [`credential.https://${host}.helper`, ""],
+      [`credential.https://${host}.helper`, "!gh auth git-credential"],
+      [`credential.https://${host}.username`, login],
+    ],
+    platform,
+  );
+  return Object.fromEntries(
+    Object.entries(entries).flatMap(([name, value]) =>
+      value === undefined ? [] : [[name, value] as const],
+    ),
+  );
+}
+
+/**
+ * An agent's account-rule variables. `GH_TOKEN` only for a login Settings chose, on github.com and
+ * GHE.com: gh sends it to any such host, while an Enterprise Server keeps gh's per-host login. A
+ * saved or environment token outranks the choice and is never handed over.
  */
 export const make = Effect.gen(function* () {
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const credentials = yield* GitHubCredentials.GitHubCredentials;
   const environment = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
 
   const gitRead = (cwd: string, args: ReadonlyArray<string>) =>
     sourceControlHost.process
@@ -56,26 +90,93 @@ export const make = Effect.gen(function* () {
     return resolveGitHubRepository({ remotes, resolved, hostHint: undefined, defaultHost }).locator;
   });
 
-  return Effect.fn("GitHubAgentEnvironment.forCheckout")(function* (cwd: string) {
+  /** The chosen login's token, when gh still holds it; nothing otherwise. */
+  const ghToken = Effect.fnUntraced(function* (
+    host: string,
+    repository: string,
+    chosen: ReadonlyArray<string>,
+  ) {
+    if (chosen.length === 0 || !GitHubCredentials.isGitHubDotCom(host)) return NONE;
+    const credential = yield* credentials.get(host, repository).pipe(Effect.option);
+    if (
+      Option.isNone(credential) ||
+      credential.value.source !== "gh" ||
+      credential.value.account === undefined ||
+      !chosen.includes(credential.value.account)
+    ) {
+      return NONE;
+    }
+    return {
+      GH_TOKEN: credential.value.token,
+      ...redactAll(gitCredentialEnvironment(host, credential.value.account, environment, platform)),
+    };
+  });
+
+  const readGitHub = (settings: ServerSettings) =>
+    readSourceControlHostSettings(
+      GitHubClient.settings,
+      settings.sourceControlHosts[GitHubClient.definition.kind],
+    );
+
+  /**
+   * Resolving a secret provider reference can wait on the provider, so only a token saved as one
+   * is read that way. One that cannot be read leaves Vercel to the CLI's own login.
+   */
+  const vercelTokenOf = (saved: SettingsSecretValue | undefined, key: string) =>
+    typeof saved === "string" || saved === undefined
+      ? Effect.succeed(saved ?? "")
+      : sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind).pipe(
+          Effect.flatMap((settings) =>
+            requireSettingsSecretLiteral(
+              readGitHub(settings).vercelTokens[key],
+              settings.secretProviders,
+            ),
+          ),
+          Effect.orElseSucceed(() => ""),
+        );
+
+  return Effect.fn("GitHubAgentEnvironment.forCheckout")(function* (
+    cwd: string,
+    purpose: "agent" | "git" = "agent",
+  ) {
     const locator = yield* repositoryOf(cwd);
-    if (locator === null || !GitHubCredentials.isGitHubDotCom(locator.host)) return NONE;
+    if (locator === null) return NONE;
     const repository = `${locator.owner}/${locator.name}`;
     const settings = yield* sourceControlHost.settings.get.pipe(Effect.option);
     if (Option.isNone(settings)) return NONE;
-    const chosen = hostAccountsFor(
-      readSourceControlHostSettings(
-        GitHubClient.settings,
-        settings.value.sourceControlHosts[GitHubClient.definition.kind],
-      ).hosts[locator.host],
-      repository,
-    );
-    if (chosen.length === 0) return NONE;
-    const credential = yield* credentials.get(locator.host, repository).pipe(Effect.option);
-    return Option.isSome(credential) &&
-      credential.value.source === "gh" &&
-      credential.value.account !== undefined &&
-      chosen.includes(credential.value.account)
-      ? { GH_TOKEN: credential.value.token }
-      : NONE;
+    const github = readGitHub(settings.value);
+    const profile = accountProfileFor(github, locator.host, repository);
+    // A commit or push needs no Vercel token, and resolving one can wait on a secret provider.
+    const vercel = purpose === "agent" ? profile.vercel : undefined;
+    const vercelToken =
+      vercel === undefined
+        ? ""
+        : yield* vercelTokenOf(github.vercelTokens[vercel.tokenKey], vercel.tokenKey);
+    return {
+      ...(yield* ghToken(
+        locator.host,
+        repository,
+        hostAccountsFor(github.hosts[locator.host], repository),
+      )),
+      ...redactAll({
+        ...(profile.git === undefined
+          ? {}
+          : {
+              GIT_AUTHOR_NAME: profile.git.name,
+              GIT_AUTHOR_EMAIL: profile.git.email,
+              GIT_COMMITTER_NAME: profile.git.name,
+              GIT_COMMITTER_EMAIL: profile.git.email,
+            }),
+        ...(vercelToken === "" ? {} : { VERCEL_TOKEN: vercelToken }),
+        // The Vercel CLI reads no variable for its team outside a linked project, so agents
+        // pass this to --scope themselves.
+        ...(vercel?.team === undefined ? {} : { T3_VERCEL_SCOPE: vercel.team }),
+      }),
+    };
   });
 });
+
+const redactAll = (values: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(values).map(([name, value]) => [name, Redacted.make(value)]),
+  ) as Record<string, Redacted.Redacted<string>>;

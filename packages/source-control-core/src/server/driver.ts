@@ -80,6 +80,8 @@ export interface SourceControlDriverInstance {
    */
   readonly agentEnvironment?: (
     cwd: string,
+    /** `git`: only what git itself reads, for a commit or push the server runs. */
+    purpose?: "agent" | "git",
   ) => Effect.Effect<Readonly<Record<string, Redacted.Redacted<string>>>>;
 }
 

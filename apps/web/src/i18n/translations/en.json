@@ -19613,6 +19613,16 @@
   "ca77d995e6f1d5a0": ["Use ", ["label"], " on ", ["host"]],
   "c8725cc6e6144255": [["label"], " account for ", ["host"]],
   "988c50e4064bcff2": ["Account ", ["number"]],
+  "0b1f4ac4110c3d49": "Git name",
+  "ff6695cf09463606": ["Git name for ", ["name"]],
+  "0f0f30509228b474": "Git email",
+  "f39e08784d5c4eef": ["Git email for ", ["name"]],
+  "863e87fdd67efc99": "Vercel team",
+  "654681268f0067c9": ["Vercel team for ", ["name"]],
+  "bca8a6cd28748da8": "Vercel token: set",
+  "c1e06138e8edf2e2": "Vercel token: not set",
+  "9b9c5369b9262adb": ["Vercel token for ", ["name"]],
+  "ae68001a8e2c8efb": ["Git identity and Vercel for ", ["name"]],
   "b3951900097e0820": [
     "Sign in with",
     " ",
@@ -19667,6 +19677,19 @@
       "v": "v"
     },
     " account"
+  ],
+  "6c1a2bb7d1134743": "Default git identity and Vercel",
+  "0c5787b09bb1e6ff": [
+    "Agents and T3 Code's own commits and pushes use this git name and email. Agents get the Vercel token as",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "and the team as",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", to pass to ",
+    { "i": 5, "v": "v" },
+    ". Overrides can set their own."
   ],
   "a39c8877c3a33fbc": [
     "The chosen login is no longer signed in, so the active ",
@@ -23446,6 +23469,8 @@
   "a21254b9f28477f8": [["label"], " account for ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Default (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Default",
+  "b839b8eab2b93208": "Set both the git name and email, or neither.",
+  "d09d713ff853199b": "Clear Vercel token",
   "9074ac3bf0bf490a": [
     "This login is no longer signed in, so ",
     { "i": 1, "v": "v" },

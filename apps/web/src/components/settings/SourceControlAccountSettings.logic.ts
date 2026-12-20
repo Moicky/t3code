@@ -4,6 +4,7 @@ import type {
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import {
+  type AccountProfile,
   type HostCredentialSettings,
   hostAccountsFor,
   sourceControlClients,
@@ -43,26 +44,50 @@ export function emptyHostAccountGroup(host: string): HostAccountGroup {
   return { host, activeAccount: null, selectable: [], broken: [], environmentVariable: null };
 }
 
-/** The discovered hosts, then every other host that still has saved rules. */
+const hasRules = (rules: Readonly<Record<string, unknown>> | undefined): boolean =>
+  rules !== undefined && Object.keys(rules).length > 0;
+
+/**
+ * The discovered hosts, then every other host that still has saved rules, a default profile or
+ * a Vercel token, so they can be cleared.
+ */
 export function withSavedRuleHosts(
   groups: ReadonlyArray<HostAccountGroup>,
   hosts: HostCredentialSettings["hosts"],
+  vercelTokens: HostCredentialSettings["vercelTokens"] = {},
 ): ReadonlyArray<HostAccountGroup> {
-  const saved = Object.entries(hosts)
-    .filter(
-      ([host, choice]) =>
-        !groups.some((group) => group.host === host) &&
-        (Object.keys(choice.owners ?? {}).length > 0 ||
-          Object.keys(choice.repositories ?? {}).length > 0),
-    )
-    .map(([host]) => emptyHostAccountGroup(host));
-  return [...groups, ...saved];
+  const saved = new Set([
+    ...Object.entries(hosts)
+      .filter(
+        ([, choice]) =>
+          choice.profile !== undefined ||
+          [
+            choice.owners,
+            choice.repositories,
+            choice.ownerProfiles,
+            choice.repositoryProfiles,
+          ].some(hasRules),
+      )
+      .map(([host]) => host),
+    ...Object.entries(vercelTokens)
+      .filter(([, token]) => token !== "")
+      .map(([key]) => key.split("/")[0]!),
+  ]);
+  return [
+    ...groups,
+    ...[...saved]
+      .filter((host) => !groups.some((group) => group.host === host))
+      .map((host) => emptyHostAccountGroup(host)),
+  ];
+}
+
+/** Both or neither: git needs a name and an email, so one alone would be ignored. */
+export function halfSetGitIdentity(profile: AccountProfile): boolean {
+  return !profile.gitName?.trim() !== !profile.gitEmail?.trim();
 }
 
 type AccountRules = Readonly<Record<string, string>>;
-
-const hasRules = (rules: AccountRules | undefined): rules is AccountRules =>
-  rules !== undefined && Object.keys(rules).length > 0;
+type AccountProfiles = Readonly<Record<string, AccountProfile>>;
 
 export function nextHostAccountChoices(
   current: HostCredentialSettings["hosts"],
@@ -72,6 +97,9 @@ export function nextHostAccountChoices(
     readonly account?: string | null;
     readonly owners?: AccountRules;
     readonly repositories?: AccountRules;
+    readonly profile?: AccountProfile | null;
+    readonly ownerProfiles?: AccountProfiles;
+    readonly repositoryProfiles?: AccountProfiles;
   },
 ): HostCredentialSettings["hosts"] {
   const previous = current[host];
@@ -79,8 +107,16 @@ export function nextHostAccountChoices(
   const account = change.account === undefined ? previous?.account : (change.account ?? undefined);
   const owners = change.owners ?? previous?.owners;
   const repositories = change.repositories ?? previous?.repositories;
+  const profile = change.profile === undefined ? previous?.profile : (change.profile ?? undefined);
+  const ownerProfiles = change.ownerProfiles ?? previous?.ownerProfiles;
+  const repositoryProfiles = change.repositoryProfiles ?? previous?.repositoryProfiles;
   const { [host]: _replaced, ...rest } = current;
-  if (enabled && account === undefined && !hasRules(owners) && !hasRules(repositories)) {
+  if (
+    enabled &&
+    account === undefined &&
+    profile === undefined &&
+    ![owners, repositories, ownerProfiles, repositoryProfiles].some(hasRules)
+  ) {
     return rest;
   }
   return {
@@ -88,10 +124,33 @@ export function nextHostAccountChoices(
     [host]: {
       enabled,
       ...(account === undefined ? {} : { account }),
-      ...(hasRules(owners) ? { owners } : {}),
-      ...(hasRules(repositories) ? { repositories } : {}),
+      ...(owners && hasRules(owners) ? { owners } : {}),
+      ...(repositories && hasRules(repositories) ? { repositories } : {}),
+      ...(profile === undefined ? {} : { profile }),
+      ...(ownerProfiles && hasRules(ownerProfiles) ? { ownerProfiles } : {}),
+      ...(repositoryProfiles && hasRules(repositoryProfiles) ? { repositoryProfiles } : {}),
     },
   };
+}
+
+/** A profile with its blank fields dropped, or null when nothing is left. */
+export function cleanAccountProfile(profile: AccountProfile): AccountProfile | null {
+  const entries = Object.entries(profile).flatMap(([field, value]) =>
+    typeof value === "string" && value.trim() !== "" ? [[field, value.trim()] as const] : [],
+  );
+  return entries.length === 0 ? null : Object.fromEntries(entries);
+}
+
+/** Sets or, with `null`, clears the profile for an owner or `owner/name` repository. */
+export function nextAccountProfiles(
+  current: AccountProfiles | undefined,
+  key: string,
+  profile: AccountProfile | null,
+): AccountProfiles {
+  const normalized = key.trim().toLowerCase();
+  const { [normalized]: _replaced, ...rest } = current ?? {};
+  const cleaned = profile === null ? null : cleanAccountProfile(profile);
+  return cleaned === null ? rest : { ...rest, [normalized]: cleaned };
 }
 
 /** Sets or, with `null`, clears the login for an owner or `owner/name` repository. */

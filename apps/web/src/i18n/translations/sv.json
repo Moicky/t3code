@@ -19727,6 +19727,16 @@
   "ca77d995e6f1d5a0": ["Använd ", ["label"], " på ", ["host"]],
   "c8725cc6e6144255": [["label"], "-konto för ", ["host"]],
   "988c50e4064bcff2": ["Konto ", ["number"]],
+  "0b1f4ac4110c3d49": "Git-namn",
+  "ff6695cf09463606": ["Git-namn för ", ["name"]],
+  "0f0f30509228b474": "Git-e-post",
+  "f39e08784d5c4eef": ["Git-e-post för ", ["name"]],
+  "863e87fdd67efc99": "Vercel-team",
+  "654681268f0067c9": ["Vercel-team för ", ["name"]],
+  "bca8a6cd28748da8": "Vercel-token: angiven",
+  "c1e06138e8edf2e2": "Vercel-token: inte angiven",
+  "9b9c5369b9262adb": ["Vercel-token för ", ["name"]],
+  "ae68001a8e2c8efb": ["Git-identitet och Vercel för ", ["name"]],
   "b3951900097e0820": [
     "Logga in med",
     " ",
@@ -19781,6 +19791,19 @@
       "v": "v"
     },
     "-konto"
+  ],
+  "6c1a2bb7d1134743": "Standard-Git-identitet och Vercel",
+  "0c5787b09bb1e6ff": [
+    "Agenter och T3 Codes egna commits och pushar använder detta Git-namn och denna e-post. Agenter får Vercel-token som",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "och teamet som",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", att skicka till ",
+    { "i": 5, "v": "v" },
+    ". Undantag kan ange egna."
   ],
   "a39c8877c3a33fbc": [
     "Den valda inloggningen är inte längre inloggad, så den aktiva ",
@@ -23587,6 +23610,8 @@
   "a21254b9f28477f8": [["label"], "-konto för ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Standard (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Standard",
+  "b839b8eab2b93208": "Ange både Git-namn och e-post, eller ingetdera.",
+  "d09d713ff853199b": "Rensa Vercel-token",
   "9074ac3bf0bf490a": [
     "Den här inloggningen är inte längre inloggad, så ",
     { "i": 1, "v": "v" },

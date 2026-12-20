@@ -19836,6 +19836,16 @@
   "ca77d995e6f1d5a0": ["Usar ", ["label"], " en ", ["host"]],
   "c8725cc6e6144255": ["Cuenta de ", ["label"], " para ", ["host"]],
   "988c50e4064bcff2": ["Cuenta ", ["number"]],
+  "0b1f4ac4110c3d49": "Nombre de Git",
+  "ff6695cf09463606": ["Nombre de Git para ", ["name"]],
+  "0f0f30509228b474": "Correo de Git",
+  "f39e08784d5c4eef": ["Correo de Git para ", ["name"]],
+  "863e87fdd67efc99": "Equipo de Vercel",
+  "654681268f0067c9": ["Equipo de Vercel para ", ["name"]],
+  "bca8a6cd28748da8": "Token de Vercel: configurado",
+  "c1e06138e8edf2e2": "Token de Vercel: sin configurar",
+  "9b9c5369b9262adb": ["Token de Vercel para ", ["name"]],
+  "ae68001a8e2c8efb": ["Identidad de Git y Vercel para ", ["name"]],
   "b3951900097e0820": [
     "Inicia sesión con",
     " ",
@@ -19889,6 +19899,19 @@
       "i": 1,
       "v": "v"
     }
+  ],
+  "6c1a2bb7d1134743": "Identidad de Git y Vercel predeterminadas",
+  "0c5787b09bb1e6ff": [
+    "Los agentes y los commits y pushes propios de T3 Code usan este nombre y correo de Git. Los agentes reciben el token de Vercel como",
+    " ",
+    { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } },
+    " ",
+    "y el equipo como",
+    " ",
+    { "t": "code", "i": 3, "c": { "i": 4, "v": "v" } },
+    ", para pasarlo a ",
+    { "i": 5, "v": "v" },
+    ". Las excepciones pueden definir los suyos."
   ],
   "a39c8877c3a33fbc": [
     "El inicio de sesión elegido ya no está activo, así que se usa el inicio de sesión activo de ",
@@ -23754,6 +23777,8 @@
   "a21254b9f28477f8": ["Cuenta de ", ["label"], " para ", ["repository"]],
   "ee6b90e6f14ca6b5": ["Predeterminada (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Predeterminada",
+  "b839b8eab2b93208": "Define el nombre y el correo de Git, o ninguno.",
+  "d09d713ff853199b": "Quitar token de Vercel",
   "9074ac3bf0bf490a": [
     "Este inicio de sesión ya no está activo, así que ",
     { "i": 1, "v": "v" },

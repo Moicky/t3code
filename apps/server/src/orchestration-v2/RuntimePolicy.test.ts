@@ -255,7 +255,11 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
     const policy = yield* RuntimePolicy.RuntimePolicyV2;
     const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
     const turn = yield* policy.resolve({ thread, modelSelection });
-    assert.isUndefined(turn.environment);
+    // Git's credentials point at the chosen login, so they go with its token, and the rule's
+    // Vercel team goes with the instance's own Vercel token; the identity stays.
+    assert.deepEqual(ProviderAdapter.runtimePolicyEnvironment(turn), {
+      GIT_AUTHOR_NAME: "Work",
+    });
   }).pipe(
     Effect.provide(
       layerWithPolicy(undefined, {
@@ -263,7 +267,13 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
           AgentSourceControlEnvironment.AgentSourceControlEnvironment,
           AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
             forCheckout: Effect.fn("test.forCheckout")(function* () {
-              return yield* Effect.succeed({ GH_TOKEN: Redacted.make("work-token") });
+              return yield* Effect.succeed({
+                GH_TOKEN: Redacted.make("work-token"),
+                GIT_CONFIG_COUNT: Redacted.make("3"),
+                GIT_AUTHOR_NAME: Redacted.make("Work"),
+                VERCEL_TOKEN: Redacted.make("rule-vercel"),
+                T3_VERCEL_SCOPE: Redacted.make("rule-team"),
+              });
             }),
           }),
         ),
@@ -271,7 +281,10 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
           providerInstances: {
             [modelSelection.instanceId]: {
               driver: "codex",
-              environment: [{ name: "GH_TOKEN", value: "instance-token", sensitive: true }],
+              environment: [
+                { name: "GH_TOKEN", value: "instance-token", sensitive: true },
+                { name: "VERCEL_TOKEN", value: "instance-vercel", sensitive: true },
+              ],
             },
           },
         },
