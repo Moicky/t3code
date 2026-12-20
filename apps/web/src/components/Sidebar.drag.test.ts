@@ -3,6 +3,7 @@ import { type CollisionDetection } from "@dnd-kit/core";
 import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
   createFolderCollisionDetection,
+  createProjectFolderCollisionDetection,
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
   restrictBelowSidebarLabel,
@@ -197,6 +198,46 @@ describe("sidebar collision detection", () => {
     expect(over(150)).toBe("x2");
     expect(over(90)).toBeUndefined();
     expect(over(215)).toBeUndefined();
+  });
+
+  it("moves a tall folder past the folders below it by its bottom edge", () => {
+    const rect = (top: number) => ({
+      top,
+      bottom: top + 32,
+      left: 0,
+      right: 200,
+      width: 200,
+      height: 32,
+    });
+    const droppableRects = new Map([
+      ["a", rect(0)],
+      ["b", rect(200)],
+      ["c", rect(240)],
+    ]);
+    const detect = createProjectFolderCollisionDetection([
+      { id: "a", height: 190 },
+      { id: "b", height: 32 },
+      { id: "c", height: 32 },
+    ]);
+    const over = (id: string, top: number) =>
+      detect({
+        active: {
+          id,
+          data: { current: {} },
+          rect: { current: { initial: null, translated: null } },
+        },
+        collisionRect: rect(top),
+        droppableRects,
+        droppableContainers: [],
+        pointerCoordinates: null,
+      })[0]?.id;
+    // The carried rows stop A's heading at about 83px, short of B's heading.
+    expect(over("a", 20)).toBe("a");
+    expect(over("a", 30)).toBe("b");
+    expect(over("a", 83)).toBe("c");
+    expect(over("c", 230)).toBe("c");
+    expect(over("c", 210)).toBe("b");
+    expect(over("c", 90)).toBe("a");
   });
 
   it.each([

@@ -237,6 +237,8 @@ import {
 } from "./Sidebar.logic";
 import {
   createFolderCollisionDetection,
+  createProjectFolderCollisionDetection,
+  createProjectFolderSortingStrategy,
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
   restrictBelowSidebarLabel,
@@ -301,6 +303,7 @@ import {
   useSidebarDrafts,
 } from "./sidebar/SidebarDraftBlock";
 import {
+  projectFolderBlockRows,
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
@@ -416,6 +419,30 @@ function SidebarFolderSortableContext({ children, rows }: { children: ReactNode;
       {children}
     </SortableContext>
   );
+}
+
+// Folder headings sort among themselves. They arrive joined, so the items keep their identity.
+function SidebarProjectFolderSortableContext({
+  children,
+  headings,
+  span,
+}: {
+  children: ReactNode;
+  headings: string;
+  span: number;
+}) {
+  return (
+    <SortableContext
+      items={headings.split("\n")}
+      strategy={createProjectFolderSortingStrategy(span)}
+    >
+      {children}
+    </SortableContext>
+  );
+}
+
+function projectFolderSection(group: SidebarProjectSnapshot) {
+  return group.archived ? "archived" : group.pinned ? "pinned" : "open";
 }
 
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
@@ -1400,23 +1427,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
   const { canPinProjectGroup: canPinProject, setProjectGroupPinned } = useProjectPin();
-  const [draggedProjectKey, setDraggedProjectKey] = useState<string | null>(null);
-  const draggedProject =
-    draggedProjectKey === null
-      ? undefined
-      : projectGroups.find((group) => group.projectKey === draggedProjectKey);
-  const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
-    if (!draggedProject) return;
-    useUiStateStore
-      .getState()
-      .reorderProjects(
-        projectGroups,
-        projectGroups.indexOf(draggedProject),
-        projectGroups.indexOf(target),
-      );
-    setDraggedProjectKey(null);
-    if (!manualProjectOrder) void updateClientSettings({ sidebarProjectSortOrder: "manual" });
-  });
+  // The lifted project folder's section as measured blocks, and its height with the gap below it.
+  const [projectDrag, setProjectDrag] = useState<{
+    blocks: Array<{ id: string; height: number }>;
+    span: number;
+  } | null>(null);
+  const projectGroupOfFolderRow = (id: string) =>
+    projectGroups.find((group) => sidebarFolderRowId(group.projectKey) === id);
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({
@@ -2092,6 +2109,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (started) {
       listMotionRef.current?.release(scroll && !scroll.outside ? scroll.labelHeight : 0);
       setDragState(null);
+      setProjectDrag(null);
     }
   };
   const attachDragSensor = (sensor: SidebarPointerSensor) => {
@@ -2171,6 +2189,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (scroll.viewport.scrollTop !== scroll.top) scroll.viewport.scrollTop = scroll.top;
   };
   const moveThreadContextDrag = (point: { x: number; y: number }) => {
+    // A project folder drag only sorts.
+    if (contextDragKeyRef.current === null) return false;
     // Search results cannot reorder, so their context preview starts inside the list.
     const contextDrag = searchResultsListRef.current !== null || pointerOutsideThreadList(point);
     const scroll = dragScrollRef.current;
@@ -2212,6 +2232,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return true;
   };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+    if (contextDragKeyRef.current === null) return false;
     const folderMove = resolveFolderMove(point);
     if (folderMove) {
       const { thread, projectId } = folderMove;
@@ -2372,6 +2393,47 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
+    const draggedProject = projectGroupOfFolderRow(activeKey);
+    if (draggedProject) {
+      listMotionRef.current?.suspend();
+      const list = threadListRef.current;
+      const viewport = list?.closest('[data-slot="scroll-area-viewport"]');
+      const heading = list
+        ?.querySelector(`[data-sidebar-row="${CSS.escape(activeKey)}"]`)
+        ?.closest("li");
+      if (!heading) return;
+      const last = projectFolderBlockRows(heading, activeKey).at(-1) ?? heading;
+      const next = last.nextElementSibling;
+      const top = heading.getBoundingClientRect().top;
+      const bottom = last.getBoundingClientRect().bottom;
+      dragLabelOffsetRef.current = 0;
+      dragCarriedRef.current = viewport
+        ? {
+            height: bottom - heading.getBoundingClientRect().bottom,
+            contentHeight: viewport.scrollHeight,
+          }
+        : null;
+      const section = projectFolderSection(draggedProject);
+      setProjectDrag({
+        blocks: (projectFolders ?? []).flatMap((folder) => {
+          const id = sidebarFolderRowId(folder.group.projectKey);
+          const head =
+            projectFolderSection(folder.group) === section
+              ? list?.querySelector(`[data-sidebar-row="${CSS.escape(id)}"]`)?.closest("li")
+              : null;
+          if (!head) return [];
+          const end = projectFolderBlockRows(head, id).at(-1) ?? head;
+          return [
+            { id, height: end.getBoundingClientRect().bottom - head.getBoundingClientRect().top },
+          ];
+        }),
+        // The last folder has no next heading; the gap above it matches the one it leaves.
+        span: next?.matches('[data-testid="sidebar-project-folder"]')
+          ? next.getBoundingClientRect().top - top
+          : bottom - (heading.previousElementSibling?.getBoundingClientRect().bottom ?? top),
+      });
+      return;
+    }
     contextDragKeyRef.current = activeKey;
     // A group moves within its section only, so its drag shows no section labels.
     const draggedGroup = groupOutlines.has(activeKey);
@@ -2608,7 +2670,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       .join("\n") ?? "",
     draftIds.join("\n"),
   ].join("\0");
-  const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
+  const listMotionAnimate =
+    dragState === null && projectDrag === null && sidebarListItems.length + draftIds.length > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
@@ -2782,17 +2845,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return { target, thread, source, group, plan };
   };
   const dndCollisionDetection =
-    draggedFolder !== undefined
-      ? createFolderCollisionDetection(draggedFolder)
-      : draggedKey === undefined
-        ? createSidebarCollisionDetection(() => true)
-        : createSidebarCollisionDetection((id) => planDrop(draggedKey, id) !== null, {
-            items: sidebarListItems,
-            activationY: dragActivationY ?? null,
-          });
+    projectDrag !== null
+      ? createProjectFolderCollisionDetection(projectDrag.blocks)
+      : draggedFolder !== undefined
+        ? createFolderCollisionDetection(draggedFolder)
+        : draggedKey === undefined
+          ? createSidebarCollisionDetection(() => true)
+          : createSidebarCollisionDetection((id) => planDrop(draggedKey, id) !== null, {
+              items: sidebarListItems,
+              activationY: dragActivationY ?? null,
+            });
   const handleThreadDragEnd = (event: DragEndEvent) => {
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
+    const draggedProject = projectGroupOfFolderRow(String(event.active.id));
+    if (draggedProject) {
+      const target = overId === undefined ? undefined : projectGroupOfFolderRow(String(overId));
+      if (!target || target === draggedProject) return;
+      useUiStateStore
+        .getState()
+        .reorderProjects(
+          projectGroups,
+          projectGroups.indexOf(draggedProject),
+          projectGroups.indexOf(target),
+        );
+      if (!manualProjectOrder) void updateClientSettings({ sidebarProjectSortOrder: "manual" });
+      return;
+    }
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
     if (planned === null) return;
     const { plan, target, thread: activeThread, group } = planned;
@@ -4080,7 +4159,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {showThreadList ? (
             <DndContext
               sensors={dndSensors}
-              autoScroll={isContextDrag && !folderSortDrag ? false : SIDEBAR_AUTO_SCROLL}
+              autoScroll={
+                isContextDrag && !folderSortDrag && projectDrag === null
+                  ? false
+                  : SIDEBAR_AUTO_SCROLL
+              }
               collisionDetection={dndCollisionDetection}
               modifiers={dndModifiers}
               onDragStart={handleThreadDragStart}
@@ -4365,25 +4448,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
+                        const folderItems: ReactNode[] = [];
                         for (const folder of projectFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
-                          items.push(
+                          folderItems.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
                               group={folder.group}
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
-                              onDragProject={setDraggedProjectKey}
-                              draggedProject={draggedProject}
-                              onDropProject={dropProject}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
                           const folderRows = folder.threads.map(threadShellKey).join("\n");
-                          items.push(
+                          folderItems.push(
                             <SidebarFolderSortableContext
                               key={`project-folder-rows:${folder.group.projectKey}`}
                               rows={folderRows}
@@ -4394,7 +4475,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             </SidebarFolderSortableContext>,
                           );
                           if (showMore || folder.canShowLess) {
-                            items.push(
+                            folderItems.push(
                               <li
                                 key={`project-folder-more:${folder.group.projectKey}`}
                                 className="list-none"
@@ -4426,6 +4507,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                           }
                         }
+                        items.push(
+                          <SidebarProjectFolderSortableContext
+                            key="project-folders"
+                            headings={projectFolders
+                              .map((folder) => sidebarFolderRowId(folder.group.projectKey))
+                              .join("\n")}
+                            span={projectDrag?.span ?? 0}
+                          >
+                            {folderItems}
+                          </SidebarProjectFolderSortableContext>,
+                        );
                         continue;
                       }
                       switch (item.marker) {
