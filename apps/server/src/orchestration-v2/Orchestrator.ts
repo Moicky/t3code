@@ -62,6 +62,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2ModelSwitch,
+  type OrchestrationV2ProviderSwitchReason,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadShell,
@@ -97,6 +98,7 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { chooseUsageFailoverTarget, usageFailoverWindow } from "@t3tools/shared/usageLimits";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
@@ -264,7 +266,12 @@ import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import {
+  limitFailoverCommand,
+  limitRecoveryCommand,
+  MAX_OVERDUE_ARM_MS,
+} from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -530,6 +537,11 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /** Continues a usage-limited run's thread on another account now; true when a run started. */
+  readonly failOverLimitedThread: (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+  }) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -1276,6 +1288,51 @@ function instanceDisabledForProject(
 }
 
 /**
+ * Whether failover may move a turn headed for `selection`: the thread's own account, or the one
+ * failover last left, which a composer draft from before the switch can still name.
+ */
+function followsFailover(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  selection: ModelSelection,
+): boolean {
+  return (
+    selection.instanceId === projection.thread.modelSelection.instanceId ||
+    returnsToFailoverSource(projection, selection)
+  );
+}
+
+/** A turn naming the account failover last left, as a draft from before the switch can. */
+function returnsToFailoverSource(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  selection: ModelSelection,
+): boolean {
+  return (
+    selection.instanceId !== projection.thread.modelSelection.instanceId &&
+    latestExecutedRun(projection.runs)?.providerSwitchReason?.fromInstanceId ===
+      selection.instanceId
+  );
+}
+
+/** The thread with `hold` as its usage failover hold; undefined drops it. */
+function withUsageFailoverHold(
+  thread: OrchestrationV2AppThread,
+  hold: OrchestrationV2AppThread["usageFailoverHold"],
+): OrchestrationV2AppThread {
+  const { usageFailoverHold: _previous, ...rest } = thread;
+  return hold === undefined ? rest : { ...rest, usageFailoverHold: hold };
+}
+
+/** The snooze is the one `snoozeLimitedThreads` set until the limit resets, not the user's own. */
+function snoozedOnlyForLimit(thread: OrchestrationV2AppThread): boolean {
+  const recovery = thread.limitRecovery;
+  return (
+    recovery?.snooze === true &&
+    thread.snoozedUntil != null &&
+    DateTime.toEpochMillis(thread.snoozedUntil) === Date.parse(recovery.resetAt)
+  );
+}
+
+/**
  * The provider's latest run stopped on its usage limit and nothing ran after it.
  * With `now` (automatic starts), a run on another provider since does not lift
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
@@ -1947,6 +2004,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Optional: the server always provides it, and graphs without one simply never fail over.
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -1972,6 +2031,133 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           organization: managedPolicy.organization,
           maxRuntimeMode: managedPolicy.limits.maxRuntimeMode,
         };
+
+  /**
+   * Another account of the same driver for a turn about to start on `selection`, or null. A
+   * `usage_limit` failure on this thread that has not reset yet switches whatever the snapshot says.
+   */
+  const usageFailoverFor = Effect.fn("Orchestrator.usageFailoverFor")(function* (
+    projection: Pick<
+      OrchestrationV2ThreadProjection,
+      "thread" | "runs" | "turnItems" | "providerSessions" | "providerThreads"
+    >,
+    selection: ModelSelection,
+  ) {
+    // Unreadable settings leave failover off rather than failing the turn.
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings?.usageFailover.enabled !== true || Option.isNone(providerRegistry)) return null;
+    const now = yield* DateTime.now;
+    const registered = new Set(yield* providerAdapters.list());
+    const nowMs = DateTime.toEpochMillis(now);
+    const limitedRun = usageLimitBlockedRun(
+      projection.runs.filter((run) => run.providerInstanceId === selection.instanceId),
+      projection.turnItems,
+      null,
+    );
+    const limitResetAt =
+      latestRootProviderFailure(limitedRun, projection.turnItems)?.resetAt ?? null;
+    // A limit forces a switch only until its reset; an unknown reset only while the failure is recent.
+    const limited =
+      limitedRun !== null &&
+      (limitResetAt === null
+        ? nowMs - DateTime.toEpochMillis(limitedRun.completedAt ?? limitedRun.requestedAt) <=
+          MAX_OVERDUE_ARM_MS
+        : Date.parse(limitResetAt) > nowMs);
+    // The user moved the thread here on purpose; only a usage limit moves it before the reset.
+    const hold = projection.thread.usageFailoverHold;
+    if (
+      !limited &&
+      hold?.instanceId === selection.instanceId &&
+      hold.until !== null &&
+      Date.parse(hold.until) > nowMs
+    )
+      return null;
+    const choice = chooseUsageFailoverTarget({
+      settings,
+      providers: (yield* providerRegistry.value.getProviders).filter((provider) =>
+        registered.has(provider.instanceId),
+      ),
+      selection,
+      now: nowMs,
+      ...(limited ? { limit: { resetsAt: limitResetAt } } : {}),
+      isBlocked: (instanceId) =>
+        usageLimitHoldsQueue(projection, instanceId, now) ||
+        instanceDisabledForProject(settings, projection.thread.projectId, instanceId),
+    });
+    // Switching would end the source's background agents or commands, so it waits for them.
+    for (const session of projection.providerSessions) {
+      if (
+        choice !== null &&
+        session.providerInstanceId === selection.instanceId &&
+        session.status !== "stopped" &&
+        session.status !== "error" &&
+        (yield* sessionHasBackgroundWork(session, projection.providerThreads))
+      ) {
+        return null;
+      }
+    }
+    return choice;
+  });
+
+  /**
+   * The account a usage-limited run's thread fails over to now, or null. The sweep's precheck and
+   * the dispatch recheck both call this on the full projection, so they cannot disagree.
+   */
+  const limitFailoverTarget = Effect.fn("Orchestrator.limitFailoverTarget")(function* (
+    projection: OrchestrationV2ThreadProjection,
+    runId: RunId,
+  ) {
+    const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
+    const { thread } = projection;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    if (
+      run?.id !== runId ||
+      latestRootProviderFailure(run, projection.turnItems)?.class !== "usage_limit" ||
+      threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.settledOverride === "settled" ||
+      thread.providerInstanceId !== run.providerInstanceId ||
+      projection.runtimeRequests.some((request) => request.status === "pending") ||
+      (thread.snoozedUntil != null &&
+        DateTime.toEpochMillis(thread.snoozedUntil) > now &&
+        !snoozedOnlyForLimit(thread))
+    )
+      return null;
+    const failover = yield* usageFailoverFor(projection, run.modelSelection);
+    return failover?.reason.type === "usage_limit" ? failover : null;
+  });
+
+  /** A hold for a manual move onto `selection` while that account is over the threshold. */
+  const usageFailoverHoldFor = Effect.fn("Orchestrator.usageFailoverHoldFor")(function* (
+    selection: ModelSelection,
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings?.usageFailover.enabled !== true || Option.isNone(providerRegistry)) {
+      return undefined;
+    }
+    const provider = (yield* providerRegistry.value.getProviders).find(
+      (candidate) => candidate.instanceId === selection.instanceId,
+    );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const window =
+      provider === undefined
+        ? undefined
+        : usageFailoverWindow(settings, provider, selection.model, nowMs);
+    if (window === undefined) return undefined;
+    // Without a reported reset, the hold lasts one window, or a day when that is unknown too.
+    const until =
+      window.resetsAt ??
+      DateTime.formatIso(
+        DateTime.makeUnsafe(
+          nowMs +
+            (window.windowDurationMins === undefined
+              ? MAX_OVERDUE_ARM_MS
+              : window.windowDurationMins * 60_000),
+        ),
+      );
+    return { instanceId: selection.instanceId, until };
+  });
 
   /** The driver when this provider runs `/goal` natively, else undefined. */
   const goalDriverFor = Effect.fn("Orchestrator.goalDriverFor")(function* (
@@ -2933,11 +3119,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const modelSelection = queuedRunModelSelection(projection, storedQueuedRun);
-      const queuedRun = {
+      const queuedSelection = queuedRunModelSelection(projection, storedQueuedRun);
+      // A queued pick of another account wins over failover.
+      const failover = followsFailover(projection, queuedSelection)
+        ? yield* usageFailoverFor(projection, queuedSelection)
+        : null;
+      const modelSelection = failover?.selection ?? queuedSelection;
+      const queuedRun: OrchestrationV2Run = {
         ...storedQueuedRun,
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
+        ...(failover === null ? {} : { providerSwitchReason: failover.reason }),
       };
       // A limited provider would fail and consume every waiting message.
       if (
@@ -3642,6 +3834,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               },
             ]
           : [];
+      const queuedHold =
+        queuedRun.providerInstanceId === projection.thread.providerInstanceId
+          ? projection.thread.usageFailoverHold
+          : failover === null && !returnsToFailoverSource(projection, queuedRun.modelSelection)
+            ? yield* usageFailoverHoldFor(queuedRun.modelSelection)
+            : undefined;
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
@@ -3657,12 +3855,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   threadId,
                   providerInstanceId: queuedRun.providerInstanceId,
                   occurredAt: now,
-                  payload: {
-                    ...projection.thread,
-                    providerInstanceId: queuedRun.providerInstanceId,
-                    modelSelection: queuedRun.modelSelection,
-                    updatedAt: now,
-                  },
+                  payload: withUsageFailoverHold(
+                    {
+                      ...projection.thread,
+                      providerInstanceId: queuedRun.providerInstanceId,
+                      modelSelection: queuedRun.modelSelection,
+                      updatedAt: now,
+                    },
+                    queuedHold,
+                  ),
                 },
               ]
             : []),
@@ -5558,6 +5759,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(mapDispatchError(command))
       : null;
     let providerSwitchPlan = null;
+    const selectionHold =
+      (command.type === "thread.model-selection.set" || command.type === "provider.switch") &&
+      command.modelSelection.instanceId !== thread.providerInstanceId
+        ? yield* usageFailoverHoldFor(command.modelSelection)
+        : thread.usageFailoverHold;
     if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
       yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
@@ -6445,12 +6651,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return { ...thread, interactionMode: command.interactionMode, updatedAt: now };
         case "thread.model-selection.set":
         case "provider.switch":
-          return {
-            ...thread,
-            providerInstanceId: command.modelSelection.instanceId,
-            modelSelection: command.modelSelection,
-            updatedAt: now,
-          };
+          return withUsageFailoverHold(
+            {
+              ...thread,
+              providerInstanceId: command.modelSelection.instanceId,
+              modelSelection: command.modelSelection,
+              updatedAt: now,
+            },
+            selectionHold,
+          );
       }
     })();
     if (command.type === "thread.pull-request-watch.checks-reopen") {
@@ -8402,9 +8611,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Another provider is handed what ran since it last saw the thread, which can be older than
     // the recent runs, so a provider switch reads the whole history.
     if (
-      activeProviderInstanceId !== undefined &&
-      activeProviderInstanceId !==
-        (command.modelSelection ?? projection.thread.modelSelection).instanceId
+      (activeProviderInstanceId !== undefined &&
+        activeProviderInstanceId !==
+          (command.modelSelection ?? projection.thread.modelSelection).instanceId) ||
+      // A failover continuation checks its target on the same view as the sweep's precheck.
+      (command.usageLimitContinuationOfRunId !== undefined && command.modelSelection !== undefined)
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
@@ -8428,27 +8639,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    let providerSwitchReason: OrchestrationV2ProviderSwitchReason | undefined;
+    let failoverSelection: ModelSelection | undefined;
     if (command.usageLimitContinuationOfRunId !== undefined) {
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
+      // A failover continuation names another account; recheck it here, under the thread lock.
+      const failover =
+        run !== null &&
+        command.modelSelection !== undefined &&
+        command.modelSelection.instanceId !== run.providerInstanceId
+          ? yield* limitFailoverTarget(projection, command.usageLimitContinuationOfRunId)
+          : null;
+      const failoverHolds =
+        failover !== null && failover.selection.instanceId === command.modelSelection?.instanceId;
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         failure?.class !== "usage_limit" ||
         threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
-        !recovery?.autoResume ||
-        recovery.requestId !== command.usageLimitRecoveryRequestId ||
-        recovery.runId !== run.id ||
-        recovery.resetAt !== failure.resetAt ||
-        Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) ||
+        (!failoverHolds &&
+          (!recovery?.autoResume ||
+            recovery.requestId !== command.usageLimitRecoveryRequestId ||
+            recovery.runId !== run.id ||
+            recovery.resetAt !== failure.resetAt ||
+            Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now))) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
         (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
+          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now) &&
+          !(failoverHolds && snoozedOnlyForLimit(projection.thread)))
       ) {
         yield* emit(
           events,
@@ -8472,6 +8696,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
         return;
+      }
+      if (failoverHolds) {
+        providerSwitchReason = failover.reason;
+        failoverSelection = failover.selection;
       }
     }
 
@@ -8692,7 +8920,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
-    let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    let modelSelection =
+      failoverSelection ?? command.modelSelection ?? projection.thread.modelSelection;
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -9454,6 +9683,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(providerSwitchReason === undefined ? {} : { providerSwitchReason }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -9649,28 +9879,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const supersededMergeBackTransfers = pendingMergeBackTransfers.filter(
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
+    // A pick of another account for this turn wins over failover.
+    if (
+      providerSwitchReason === undefined &&
+      activeRun === undefined &&
+      followsFailover(projection, modelSelection)
+    ) {
+      const failover = yield* usageFailoverFor(projection, modelSelection);
+      if (failover !== null) {
+        modelSelection = failover.selection;
+        providerSwitchReason = failover.reason;
+        // The handoff covers what ran since the target last saw the thread, beyond the recent runs.
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+      }
+    }
     const now = yield* DateTime.now;
     if (
       !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
     ) {
+      const switched = projection.thread.providerInstanceId !== modelSelection.instanceId;
       yield* emit(
         events,
         command,
       )({
-        type:
-          projection.thread.providerInstanceId === modelSelection.instanceId
-            ? "thread.model-selection-updated"
-            : "thread.provider-switched",
+        type: switched ? "thread.provider-switched" : "thread.model-selection-updated",
         threadId: command.threadId,
         providerInstanceId: modelSelection.instanceId,
         occurredAt: now,
-        payload: {
-          ...projection.thread,
-          providerInstanceId: modelSelection.instanceId,
-          modelSelection,
-          updatedAt: now,
-        },
+        payload: withUsageFailoverHold(
+          {
+            ...projection.thread,
+            providerInstanceId: modelSelection.instanceId,
+            modelSelection,
+            updatedAt: now,
+          },
+          !switched
+            ? projection.thread.usageFailoverHold
+            : providerSwitchReason === undefined &&
+                !returnsToFailoverSource(projection, modelSelection)
+              ? yield* usageFailoverHoldFor(modelSelection)
+              : undefined,
+        ),
       });
     }
     if (
@@ -9872,6 +10122,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(providerSwitchReason === undefined ? {} : { providerSwitchReason }),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
@@ -10744,6 +10995,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.usageLimitContinuationOfRunId === undefined
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+      ...(providerSwitchReason === undefined ? {} : { providerSwitchReason }),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
@@ -20199,6 +20451,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    failOverLimitedThread: Effect.fn("OrchestratorV2.failOverLimitedThread")(function* (input) {
+      // Unlocked: the dispatch below takes the thread and subagent-parent locks and rechecks this.
+      const projection = yield* getProjectionWithPendingEvents(
+        input.threadId,
+        yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]),
+      );
+      const failover = yield* limitFailoverTarget(projection, input.runId);
+      if (failover === null) return false;
+      const command = limitFailoverCommand(
+        {
+          id: input.threadId,
+          latestRunId: input.runId,
+          latestRunModel: failover.selection.model,
+        },
+        failover.selection.instanceId,
+      );
+      // A receipt means an earlier attempt lost a race; the sweep backs off before this retry.
+      const receipt = yield* commandReceipts
+        .getByCommandId(command.commandId)
+        .pipe(mapDispatchError(command));
+      const commandId = Option.isNone(receipt)
+        ? command.commandId
+        : yield* idAllocator.allocate
+            .command({ fixtureName: "usage-limit-recovery", commandName: "failover" })
+            .pipe(mapDispatchError(command));
+      const result = yield* dispatchWithReceipt({
+        ...command,
+        commandId,
+        messageId: MessageId.make(commandId),
+      });
+      return result.storedEvents.some(({ event }) => event.type === "run.created");
+    }),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

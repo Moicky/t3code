@@ -1,4 +1,10 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type ProviderInstanceId,
+  type RunId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -60,6 +66,31 @@ export function limitRecoveryCommand(
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),
+    text: "Continue where you left off.",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "agent",
+    creationSource: "server",
+  };
+}
+
+/** Continues a limited thread on another account now; the orchestrator rechecks the target. */
+export function limitFailoverCommand(
+  thread: Pick<ProjectionStore.ProjectionLimitRecoveryCandidate, "id"> & {
+    readonly latestRunId: RunId;
+    readonly latestRunModel: string;
+  },
+  instanceId: ProviderInstanceId,
+): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> {
+  const identity = `limit-failover:${thread.id}:${thread.latestRunId}:${instanceId}`;
+  return {
+    type: "message.dispatch",
+    commandId: CommandId.make(identity),
+    messageId: MessageId.make(identity),
+    threadId: thread.id,
+    usageLimitContinuationOfRunId: thread.latestRunId,
+    // The orchestrator keeps the run's model and options; only the account comes from here.
+    modelSelection: { instanceId, model: thread.latestRunModel },
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },

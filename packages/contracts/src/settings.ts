@@ -152,6 +152,22 @@ export const DEFAULT_SNOOZE_PRESETS: ReadonlyArray<SnoozePresetSetting> = [
   { kind: "at", day: "tomorrow", time: "09:00" },
   { kind: "at", day: "monday", time: "09:00" },
 ];
+export const UsageFailoverThresholdPercent = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 100 }),
+);
+/** Moves a thread to another signed-in account of the same driver before its usage runs out. */
+export const UsageFailoverSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  thresholdPercent: UsageFailoverThresholdPercent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(90)),
+  ),
+  /** Preferred targets first; instances not listed follow in the settings list order. */
+  instanceOrder: Schema.Array(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+}).pipe(Schema.withDecodingDefault(Effect.succeed({})));
+export type UsageFailoverSettings = typeof UsageFailoverSettings.Type;
+
 /** A wake so far out it never comes; the thread stays snoozed until woken by hand. */
 export const INDEFINITE_SNOOZE_UNTIL = "9999-12-31T23:59:59.000Z";
 
@@ -1586,6 +1602,7 @@ export const ServerSettings = Schema.Struct({
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  usageFailover: UsageFailoverSettings,
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
@@ -2381,6 +2398,14 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  /** Merges per field; `instanceOrder` replaces the whole list. */
+  usageFailover: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      thresholdPercent: Schema.optionalKey(UsageFailoverThresholdPercent),
+      instanceOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+    }),
+  ),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),

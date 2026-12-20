@@ -10,6 +10,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -19,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -29,8 +31,10 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -444,6 +448,326 @@ describe("limitRecoveryCommand arming", () => {
             ),
             resumed ? ["Review the change", "Continue where you left off."] : ["Review the change"],
           );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+});
+
+describe("usage failover", () => {
+  it.effect.each([
+    { trigger: "proactive", reset: "ahead", waitHours: 0, expected: "usage" },
+    // Switching back by hand holds until the window resets, however full the account is.
+    { trigger: "switch back", reset: "ahead", waitHours: 0, expected: "held" },
+    { trigger: "usage limit", reset: "ahead", waitHours: 0, expected: "usage_limit" },
+    { trigger: "usage limit", reset: "unknown", waitHours: 0, expected: "usage_limit" },
+    // An overdue auto-resume, as after a restart, resumes on the account that already reset.
+    { trigger: "usage limit", reset: "ahead", waitHours: 2, expected: "resumed" },
+    // Turning failover on never revives a limit left alone for a day.
+    { trigger: "usage limit", reset: "unknown", waitHours: 25, expected: "stays" },
+    // The second limit skips the first account, still limited, for the one left.
+    { trigger: "two limits", reset: "ahead", waitHours: 0, expected: "chained" },
+    // A run that got through after the other account's limit clears it, even once it is no longer recent.
+    { trigger: "cleared limit", reset: "ahead", waitHours: 0, expected: "usage_limit" },
+  ] as const)(
+    "$trigger with $reset reset after $waitHours h: $expected",
+    ({ trigger, reset, waitHours, expected }) =>
+      Effect.gen(function* () {
+        const name = `${trigger}-${reset}-${waitHours}`.replace(" ", "-");
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const personal = ProviderInstanceId.make("claudeAgent");
+        const work = ProviderInstanceId.make("claude_work");
+        const spare = ProviderInstanceId.make("claude_spare");
+        const limits =
+          trigger === "two limits" || trigger === "cleared limit"
+            ? 2
+            : trigger === "usage limit"
+              ? 1
+              : 0;
+        const model = "claude-test";
+        const cwd = yield* checkpointWorkspace(`usage-failover-${name}`);
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const adapter = (instanceId: ProviderInstanceId) =>
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId,
+            driver,
+            model,
+            cwd,
+            capabilities: ClaudeProviderCapabilities,
+            turns,
+          });
+        const now = yield* DateTime.now;
+        const resetsAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+        let limitResetsAt = resetsAt;
+        const account = (instanceId: ProviderInstanceId, usedPercent: number): ServerProvider => ({
+          instanceId,
+          driver,
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: DateTime.formatIso(now),
+          models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: DateTime.formatIso(now),
+            windows: [
+              { id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt },
+            ],
+          },
+        });
+        const sweeps = new Map<string, Effect.Effect<void>>();
+        const registry = ProviderRegistryMock.layer([
+          account(personal, limits > 0 ? 10 : 95),
+          account(work, 0),
+          ...(trigger === "two limits" ? [account(spare, 0)] : []),
+        ]);
+        const base = McpToolkitSupport.makeMcpTestBaseLayer({
+          providerRegistry: registry,
+          prefix: "t3-usage-failover-",
+          name: "usage-failover",
+          adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+            adapter(personal),
+            adapter(work),
+            adapter(spare),
+          ]),
+          settings: {
+            usageFailover: { enabled: true, thresholdPercent: 90, instanceOrder: [] },
+            autoResumeLimitedThreads: true,
+            providerInstances: {
+              [work]: { driver, enabled: true, config: {} },
+              [spare]: { driver, enabled: true, config: {} },
+            },
+          },
+        });
+        const layerTest = UsageLimitRecoveryWorker.layer.pipe(
+          Layer.provide(
+            Layer.succeed(Scheduler.Scheduler, {
+              register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+                Effect.gen(function* () {
+                  const context = yield* Effect.context<R>();
+                  sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                }),
+            }),
+          ),
+          Layer.provideMerge(base),
+          // Also outermost, as the server provides it, so the orchestrator built inside reads it.
+          Layer.provide(registry),
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make(`thread:usage-failover-${name}`);
+          const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            eventSink
+              .latestSequence()
+              .pipe(
+                Effect.flatMap((afterSequence) =>
+                  orchestrator
+                    .streamDomainEventsFrom(afterSequence)
+                    .pipe(
+                      Stream.filter(predicate),
+                      Stream.take(1),
+                      Stream.runDrain,
+                      Effect.forkScoped,
+                    ),
+                ),
+              );
+          const send = (text: string) =>
+            Effect.gen(function* () {
+              const running = yield* watch(
+                (event) =>
+                  event.type === "provider-turn.updated" && event.payload.status === "running",
+              );
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`send:${text}`),
+                threadId,
+                messageId: MessageId.make(`message:${text}`),
+                text,
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              yield* Fiber.join(running);
+            });
+          const endTurn = (resetAt: string | null | undefined) =>
+            Effect.gen(function* () {
+              const current = turns.at(-1)!;
+              const providerTurn = (yield* orchestrator.getThreadProjection(
+                threadId,
+              )).providerTurns.find((turn) => turn.runAttemptId === current.turn.attemptId)!;
+              const status = resetAt === undefined ? "completed" : "failed";
+              const ended = yield* watch(
+                (event) =>
+                  event.type === "run.updated" &&
+                  event.payload.id === current.turn.runId &&
+                  event.payload.status === status,
+              );
+              yield* Effect.forEach(
+                [
+                  {
+                    type: "provider_turn.updated",
+                    driver,
+                    providerTurn: { ...providerTurn, status, completedAt: yield* DateTime.now },
+                  },
+                  {
+                    type: "turn.terminal",
+                    driver,
+                    providerThreadId: providerTurn.providerThreadId,
+                    providerTurnId: providerTurn.id,
+                    runOrdinal: current.turn.runOrdinal,
+                    ...(resetAt === undefined
+                      ? { status: "completed", failure: null }
+                      : {
+                          failureItemOrdinal: 1,
+                          status: "failed",
+                          failure: {
+                            class: "usage_limit",
+                            message: "Claude usage limit reached.",
+                            code: null,
+                            retryable: null,
+                            resetAt,
+                          },
+                        }),
+                    threadDisposition: "reusable",
+                  },
+                ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+                (event) => Queue.offer(current.events, event),
+                { discard: true },
+              );
+              yield* Fiber.join(ended);
+              yield* worker.drain();
+            });
+          // The first sweep may only arm the recovery; the second resumes it.
+          const sweep = Effect.gen(function* () {
+            for (let pass = 0; pass < 2; pass++) {
+              yield* sweeps.get("usage-limit-recovery")!;
+              yield* worker.drain();
+            }
+          });
+          const switchTo = (instanceId: ProviderInstanceId, commandId: string) =>
+            orchestrator.dispatch({
+              type: "thread.model-selection.set",
+              commandId: CommandId.make(commandId),
+              threadId,
+              modelSelection: { instanceId, model },
+            });
+
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-failover"),
+            threadId,
+            projectId: ProjectId.make("project:usage-failover"),
+            title: "Failover",
+            modelSelection: { instanceId: personal, model },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* send("Do the work");
+
+          if (trigger === "switch back") {
+            yield* endTurn(undefined);
+            yield* switchTo(personal, "switch-back");
+            yield* send("Keep going here");
+          }
+          if (trigger === "cleared limit") {
+            // Personal fails over to work, work hits its own limit, then gets through on a retry.
+            yield* endTurn(resetsAt);
+            const failedOver = yield* watch(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            );
+            yield* sweep;
+            yield* Fiber.join(failedOver);
+            yield* endTurn(DateTime.formatIso(DateTime.add(now, { hours: 3 })));
+            yield* sweep;
+            yield* send("Retry");
+            yield* endTurn(undefined);
+            // Once personal resets, a completed run there leaves work's retry out of the recent runs.
+            yield* TestClock.adjust("2 hours");
+            limitResetsAt = DateTime.formatIso(DateTime.add(now, { hours: 4 }));
+            yield* switchTo(personal, "back-to-personal");
+            yield* send("Back here");
+            yield* endTurn(undefined);
+            yield* send("Again");
+          }
+          for (let limit = 0; limit < limits; limit++) {
+            if (trigger === "cleared limit" && limit === 0) continue;
+            yield* endTurn(reset === "ahead" ? limitResetsAt : null);
+            yield* TestClock.adjust(`${waitHours} hours`);
+            const continued =
+              limit + 1 < limits
+                ? yield* watch(
+                    (event) =>
+                      event.type === "provider-turn.updated" && event.payload.status === "running",
+                  )
+                : undefined;
+            yield* sweep;
+            if (continued !== undefined) yield* Fiber.join(continued);
+          }
+
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const latest = projection.runs.at(-1)!;
+          const movedTo =
+            expected === "chained"
+              ? spare
+              : expected === "usage" || expected === "usage_limit"
+                ? work
+                : personal;
+          // A refused attempt would have left its command receipt behind.
+          const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+          assert.isTrue(
+            Option.isNone(
+              yield* receipts.getByCommandId(
+                CommandId.make(`limit-failover:${threadId}:${projection.runs.at(-1)!.id}:${work}`),
+              ),
+            ),
+          );
+          assert.equal(projection.thread.providerInstanceId, movedTo);
+          assert.equal(latest.providerInstanceId, movedTo);
+          assert.equal(turns.at(-1)?.turn.providerThread.providerInstanceId, movedTo);
+          assert.deepEqual(
+            latest.providerSwitchReason,
+            expected === "usage"
+              ? {
+                  type: "usage",
+                  fromInstanceId: personal,
+                  windowKind: "session",
+                  usedPercent: 95,
+                  resetsAt,
+                }
+              : expected === "usage_limit" || expected === "chained"
+                ? {
+                    type: "usage_limit",
+                    fromInstanceId: expected === "chained" ? work : personal,
+                    ...(reset === "ahead" ? { resetsAt: limitResetsAt } : {}),
+                  }
+                : undefined,
+          );
+          if (limits > 0 && trigger !== "cleared limit") {
+            assert.deepEqual(
+              projection.messages.flatMap((message) =>
+                message.role === "user" ? [message.text] : [],
+              ),
+              [
+                "Do the work",
+                ...Array.from(
+                  { length: expected === "stays" ? 0 : limits },
+                  () => "Continue where you left off.",
+                ),
+              ],
+            );
+          }
         }).pipe(Effect.provide(layerTest));
       }),
   );

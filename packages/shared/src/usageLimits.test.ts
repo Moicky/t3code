@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageWindow,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -22,6 +23,7 @@ import {
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
+  chooseUsageFailoverTarget,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -219,6 +221,146 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+});
+
+describe("usage failover target", () => {
+  const claude = ProviderDriverKind.make("claudeAgent");
+  const personal = ProviderInstanceId.make("claudeAgent");
+  const work = ProviderInstanceId.make("claude_work");
+  const spare = ProviderInstanceId.make("claude_spare");
+  const selection = { instanceId: personal, model: "claude-opus-5" };
+  const usage = (
+    usedPercent: number,
+    extra: Partial<ServerProviderUsageWindow> = {},
+    checkedAt = "2026-09-03T11:55:00.000Z",
+  ) => ({
+    checkedAt,
+    windows: [{ ...window, ...extra, usedPercent }],
+  });
+  const account = (
+    instanceId: ProviderInstanceId,
+    usedPercent: number,
+    overrides: Partial<ServerProvider> = {},
+  ) => provider({ instanceId, driver: claude, usageLimits: usage(usedPercent), ...overrides });
+  const settings = { usageFailover: { enabled: true, thresholdPercent: 90, instanceOrder: [] } };
+  const choose = (
+    providers: ServerProvider[],
+    extra: Partial<Parameters<typeof chooseUsageFailoverTarget>[0]> = {},
+  ) =>
+    chooseUsageFailoverTarget({ settings, providers, selection, now, ...extra })?.selection
+      .instanceId ?? null;
+
+  it.each([
+    ["source over the threshold", [account(personal, 92), account(work, 10)], {}, work],
+    ["source under the threshold", [account(personal, 89), account(work, 10)], {}, null],
+    [
+      "setting off",
+      [account(personal, 92), account(work, 10)],
+      { settings: { usageFailover: { ...settings.usageFailover, enabled: false } } },
+      null,
+    ],
+    [
+      "stale snapshot",
+      [
+        account(personal, 92, { usageLimits: usage(92, {}, "2026-09-03T11:40:00.000Z") }),
+        account(work, 10),
+      ],
+      {},
+      null,
+    ],
+    [
+      "window already reset",
+      [
+        account(personal, 92, { usageLimits: usage(92, { resetsAt: "2026-09-03T11:59:00.000Z" }) }),
+        account(work, 10),
+      ],
+      {},
+      null,
+    ],
+    [
+      "spend cap ignored",
+      [
+        account(personal, 92, { usageLimits: usage(95, { id: "monthly_spend", kind: "monthly" }) }),
+        account(work, 10),
+      ],
+      {},
+      null,
+    ],
+    [
+      "another model's weekly window",
+      [
+        account(personal, 95, {
+          usageLimits: usage(95, { id: "seven_day_sonnet", kind: "weekly" }),
+        }),
+        account(work, 10),
+      ],
+      {},
+      null,
+    ],
+    [
+      "this model's weekly window",
+      [
+        account(personal, 95, { usageLimits: usage(95, { id: "seven_day_opus", kind: "weekly" }) }),
+        account(work, 10),
+      ],
+      {},
+      work,
+    ],
+    ["every target exhausted", [account(personal, 92), account(work, 95)], {}, null],
+    [
+      "cross-driver excluded",
+      [account(personal, 92), provider({ usageLimits: usage(0) })],
+      {},
+      null,
+    ],
+    [
+      "signed-out target skipped",
+      [
+        account(personal, 92),
+        account(work, 0, { auth: { status: "unauthenticated" } }),
+        account(spare, 0),
+      ],
+      {},
+      spare,
+    ],
+    [
+      "blocked by an earlier failure",
+      [account(personal, 92), account(work, 0), account(spare, 0)],
+      { isBlocked: (id: ProviderInstanceId) => id === work },
+      spare,
+    ],
+    [
+      "user order wins",
+      [account(personal, 92), account(work, 0), account(spare, 0)],
+      { settings: { usageFailover: { ...settings.usageFailover, instanceOrder: [spare] } } },
+      spare,
+    ],
+    [
+      "hard limit ignores the snapshot",
+      [account(personal, 10), account(work, 0)],
+      { limit: { resetsAt: null } },
+      work,
+    ],
+  ] as const)("%s", (_name, providers, extra, expected) => {
+    expect(choose([...providers], extra)).toBe(expected);
+  });
+
+  it("reports the window that triggered the switch", () => {
+    expect(
+      chooseUsageFailoverTarget({
+        settings,
+        providers: [account(personal, 92), account(work, 0)],
+        selection,
+        now,
+      })?.reason,
+    ).toEqual({
+      type: "usage",
+      fromInstanceId: personal,
+      windowKind: "session",
+      usedPercent: 92,
+      resetsAt: window.resetsAt,
+    });
+  });
 });
 
 describe("pace", () => {

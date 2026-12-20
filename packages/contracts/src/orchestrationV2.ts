@@ -644,6 +644,14 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /**
+   * The user moved this thread onto an account already over the usage failover threshold, so
+   * failover leaves it there until `until`, the window's reset. A usage limit still moves it.
+   * Null is expired; it was only written before holds got a fallback expiry.
+   */
+  usageFailoverHold: Schema.optional(
+    Schema.Struct({ instanceId: ProviderInstanceId, until: Schema.NullOr(IsoDateTime) }),
+  ),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -946,6 +954,25 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+/** Why T3 moved a run to another account of the same driver. */
+export const OrchestrationV2ProviderSwitchReason = Schema.Union([
+  // The source account's snapshot was at or over the failover threshold before the turn started.
+  Schema.Struct({
+    type: Schema.Literal("usage"),
+    fromInstanceId: ProviderInstanceId,
+    windowKind: Schema.Literals(["session", "weekly"]),
+    usedPercent: Schema.Number,
+    resetsAt: Schema.optional(IsoDateTime),
+  }),
+  // The previous run failed with `usage_limit` on the source account.
+  Schema.Struct({
+    type: Schema.Literal("usage_limit"),
+    fromInstanceId: ProviderInstanceId,
+    resetsAt: Schema.optional(IsoDateTime),
+  }),
+]);
+export type OrchestrationV2ProviderSwitchReason = typeof OrchestrationV2ProviderSwitchReason.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -970,6 +997,8 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  /** Present when usage failover moved this run off the thread's account. */
+  providerSwitchReason: Schema.optional(OrchestrationV2ProviderSwitchReason),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
