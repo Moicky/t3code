@@ -112,6 +112,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind is not the fork's to wait on.
         rollbackRequestId: _rollbackRequestId,
+        // The fork's own account may switch before the source's hold ends.
+        usageFailoverHold: _usageFailoverHold,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
         ...inherited

@@ -220,7 +220,11 @@ export function useSideChat(input: {
       const messageId = newMessageId();
 
       if (sideChat) {
-        unconfirmedForks.write(threadRef, { targetThreadId, commandId: turnId, messageId }, turnKey);
+        unconfirmedForks.write(
+          threadRef,
+          { targetThreadId, commandId: turnId, messageId },
+          turnKey,
+        );
       }
       const turn = await startThreadTurn({
         environmentId: threadRef.environmentId,

@@ -260,7 +260,9 @@ export type ComposerForkMode = "side" | "fork" | "subtask";
 export function parseForkComposerCommand(
   text: string,
 ): { mode: ComposerForkMode; prompt: string } | null {
-  const match = /^\/(side|btw(?:[^\S\n]+\/btw)*|fork|subtask)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(text.trim());
+  const match = /^\/(side|btw(?:[^\S\n]+\/btw)*|fork|subtask)(?=\s|$)[^\S\n]*([\s\S]*)$/i.exec(
+    text.trim(),
+  );
   if (!match) return null;
   const name = match[1]!.toLowerCase();
   const prompt = trimMessageText(match[2] ?? "");

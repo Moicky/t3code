@@ -8832,26 +8832,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A provider switch or a steer changing models can create a new native thread.
     // Its handoff reaches back to the last delivery on that thread.
     if (
-      command.idleCompaction === undefined &&
-      (projection.contextTransfers.some(
-        (transfer) => transfer.type === "fork" || transfer.type === "merge_back",
-      ) ||
-        [
-          dispatchProviderThread(projection, command, command.freshContext === true),
-          projection.providerThreads.find(
-            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-          ),
-        ].some(
-          (provider) =>
-            provider !== undefined &&
-            (provider.providerInstanceId !== destination.instanceId ||
-              provider.providerInstanceId !== queuedDestination.instanceId),
+      (command.idleCompaction === undefined &&
+        (projection.contextTransfers.some(
+          (transfer) => transfer.type === "fork" || transfer.type === "merge_back",
         ) ||
-        (command.notification === undefined &&
-          command.delegatedCompletion === undefined &&
-          projection.runs.some(
-            (run) => isActiveRun(run) && !modelSelectionsEqual(run.modelSelection, destination),
-          ))) ||
+          [
+            dispatchProviderThread(projection, command, command.freshContext === true),
+            projection.providerThreads.find(
+              (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+            ),
+          ].some(
+            (provider) =>
+              provider !== undefined &&
+              (provider.providerInstanceId !== destination.instanceId ||
+                provider.providerInstanceId !== queuedDestination.instanceId),
+          ) ||
+          (command.notification === undefined &&
+            command.delegatedCompletion === undefined &&
+            projection.runs.some(
+              (run) => isActiveRun(run) && !modelSelectionsEqual(run.modelSelection, destination),
+            )))) ||
       // A failover continuation checks its target on the same view as the sweep's precheck.
       (command.usageLimitContinuationOfRunId !== undefined && command.modelSelection !== undefined)
     ) {
