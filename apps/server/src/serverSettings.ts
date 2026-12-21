@@ -299,6 +299,12 @@ export function applyProviderInstanceMutation(
     ...cleared,
     providerInstances,
     projectSettingsOverrides,
+    usageFailover: {
+      ...settings.usageFailover,
+      instanceOrder: settings.usageFailover.instanceOrder.filter(
+        (instanceId) => instanceId !== mutation.instanceId,
+      ),
+    },
     favorites:
       settings.favorites?.filter((favorite) => favorite.provider !== mutation.instanceId) ?? null,
     providerModelPreferences:

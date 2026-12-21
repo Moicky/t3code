@@ -237,7 +237,8 @@ export function useSideChat(input: {
           runtimeMode,
           interactionMode: "default",
           createdAt: new Date().toISOString(),
-          resendAfterSocketLoss: false,
+          // Only side chats track an unconfirmed turn; a fork relies on the resend instead.
+          resendAfterSocketLoss: !sideChat,
         },
       });
       if (turn._tag === "Failure") {

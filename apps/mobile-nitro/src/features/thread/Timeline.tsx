@@ -749,6 +749,13 @@ const UserMessage = memo(function UserMessage(props: {
             />
           </View>
         ) : null}
+        {modelSwitch && message.projectedItem ? (
+          <ThreadProviderSwitchNote
+            environmentId={threadRef.environmentId}
+            threadId={message.projectedItem.sourceThreadId}
+            runId={message.projectedItem.item.runId}
+          />
+        ) : null}
       </View>
     );
   }

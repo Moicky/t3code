@@ -2081,8 +2081,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.turnItems,
       null,
     );
-    const limitResetAt =
+    const reportedResetAt =
       latestRootProviderFailure(limitedRun, projection.turnItems)?.resetAt ?? null;
+    // A continuation refused with a reset already past is still limited, until an unknown time.
+    const limitResetAt =
+      limitedRun?.usageLimitContinuationOfRunId !== undefined &&
+      reportedResetAt !== null &&
+      Date.parse(reportedResetAt) <=
+        DateTime.toEpochMillis(limitedRun.completedAt ?? limitedRun.requestedAt)
+        ? null
+        : reportedResetAt;
     // A limit forces a switch only until its reset; an unknown reset only while the failure is recent.
     const limited =
       limitedRun !== null &&
@@ -10208,7 +10216,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       providerSwitchReason === undefined &&
       activeRun === undefined &&
-      followsFailover(projection, modelSelection)
+      followsFailover(projection, modelSelection) &&
+      // A rewind still finishing on the current provider refuses any switch.
+      !(yield* pendingRollback(projection.thread).pipe(mapDispatchError(command)))
     ) {
       const failover = yield* usageFailoverFor(projection, modelSelection);
       if (failover !== null) {
