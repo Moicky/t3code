@@ -1086,10 +1086,7 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       if (renamed._tag === "Success") {
         clearComposerDraftContent(composerDraftTarget);
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = "";
-          composerRef.current?.resetCursorState();
-        }
+        writeToEditor("");
       } else if (!isAtomCommandInterrupted(renamed)) {
         const error = squashAtomCommandFailure(renamed);
         toastManager.add(
