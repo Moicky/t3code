@@ -102,6 +102,13 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // The server runs this file: saving it is running code there, as a terminal does.
   [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
+  // Agents and skills carry commands an agent runs, and an agent's MCP servers can hold secrets.
+  [WS_METHODS.agentLibraryGet]: AuthTerminalOperateScope,
+  [WS_METHODS.agentLibraryPut]: AuthTerminalOperateScope,
+  [WS_METHODS.agentLibraryRemove]: AuthTerminalOperateScope,
+  [WS_METHODS.agentLibraryInspectSource]: AuthTerminalOperateScope,
+  [WS_METHODS.agentLibraryInstallSkill]: AuthTerminalOperateScope,
+  [WS_METHODS.agentLibraryCheckUpdates]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.

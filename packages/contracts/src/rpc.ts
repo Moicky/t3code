@@ -1,4 +1,17 @@
 import {
+  AgentLibraryError,
+  LibraryCheckUpdatesResult,
+  LibraryGetInput,
+  LibraryGetResult,
+  LibraryInspectSourceInput,
+  LibraryInspectSourceResult,
+  LibraryInstallSkillInput,
+  LibraryListResult,
+  LibraryPutInput,
+  LibraryPutResult,
+  LibraryRemoveInput,
+} from "./agentLibrary.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -721,6 +734,13 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+  agentLibraryList: "agentLibrary.list",
+  agentLibraryGet: "agentLibrary.get",
+  agentLibraryPut: "agentLibrary.put",
+  agentLibraryRemove: "agentLibrary.remove",
+  agentLibraryInspectSource: "agentLibrary.inspectSource",
+  agentLibraryInstallSkill: "agentLibrary.installSkill",
+  agentLibraryCheckUpdates: "agentLibrary.checkUpdates",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2685,6 +2705,47 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsAgentLibraryListRpc = Rpc.make(WS_METHODS.agentLibraryList, {
+  payload: Schema.Struct({}),
+  success: LibraryListResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryGetRpc = Rpc.make(WS_METHODS.agentLibraryGet, {
+  payload: LibraryGetInput,
+  success: LibraryGetResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryPutRpc = Rpc.make(WS_METHODS.agentLibraryPut, {
+  payload: LibraryPutInput,
+  success: LibraryPutResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryRemoveRpc = Rpc.make(WS_METHODS.agentLibraryRemove, {
+  payload: LibraryRemoveInput,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryInspectSourceRpc = Rpc.make(WS_METHODS.agentLibraryInspectSource, {
+  payload: LibraryInspectSourceInput,
+  success: LibraryInspectSourceResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryInstallSkillRpc = Rpc.make(WS_METHODS.agentLibraryInstallSkill, {
+  payload: LibraryInstallSkillInput,
+  success: LibraryPutResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentLibraryCheckUpdatesRpc = Rpc.make(WS_METHODS.agentLibraryCheckUpdates, {
+  payload: Schema.Struct({}),
+  success: LibraryCheckUpdatesResult,
+  error: Schema.Union([AgentLibraryError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2905,6 +2966,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsCancelRpc,
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
+  WsAgentLibraryListRpc,
+  WsAgentLibraryGetRpc,
+  WsAgentLibraryPutRpc,
+  WsAgentLibraryRemoveRpc,
+  WsAgentLibraryInspectSourceRpc,
+  WsAgentLibraryInstallSkillRpc,
+  WsAgentLibraryCheckUpdatesRpc,
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
