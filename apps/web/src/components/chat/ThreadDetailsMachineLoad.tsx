@@ -12,10 +12,13 @@ import type {
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, plural, part } from "gt-react";
-import { use, useState, useSyncExternalStore } from "react";
+import { use, useId, useState, useSyncExternalStore } from "react";
 
+import { environmentCatalog } from "../../connection/catalog";
 import { formatBytes } from "../../lib/formatBytes";
+import { cn } from "../../lib/utils";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { useEnvironmentConnected, useEnvironmentLabel } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -36,6 +39,8 @@ function readDocumentVisible(): boolean {
 }
 
 const readServerDocumentVisible = () => true;
+
+const MACHINE_LOAD_GRID_CLASS = "grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs";
 
 const toneOf = (level: HostPressureLevel | undefined): UsageTone =>
   level === "severe" ? "error" : level === "elevated" ? "warning" : null;
@@ -149,13 +154,8 @@ function DiskTooltip({
   );
 }
 
-/** CPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
-export function ThreadDetailsMachineLoad({
-  environmentId,
-}: {
-  readonly environmentId: EnvironmentId;
-}) {
-  const gt = useGT();
+/** The machine's current load. `sample` is null until a live one arrives. */
+function useMachineLoad(environmentId: EnvironmentId) {
   const hiddenThread = use(HiddenThreadContext);
   const documentVisible = useSyncExternalStore(
     subscribeDocumentVisibility,
@@ -168,25 +168,125 @@ export function ThreadDetailsMachineLoad({
       ? serverEnvironment.liveHostResources({ environmentId, input: {} })
       : IDLE_HOST_RESOURCES_ATOM,
   );
-  const pressure = useAtomValue(environmentHostPressureAtom, (pressures) =>
-    pressures.get(environmentId),
-  );
-  const connected = useAtomValue(
-    environmentPresentations.presentationsAtom,
-    (presentations) => presentations.get(environmentId)?.connection.phase === "connected",
-  );
+  const connected = useEnvironmentConnected(environmentId);
   // A reconnecting query keeps its last sample, also briefly after it reconnects. Live gauges
   // stay hidden until a sample newer than the one held when the connection dropped arrives.
   const sample = result._tag === "Success" ? result.value : null;
   const [staleSample, setStaleSample] = useState<typeof sample>(null);
   if (!connected && sample !== null && sample !== staleSample) setStaleSample(sample);
-  if (!connected || sample === null || sample === staleSample) return null;
-  const snapshot = sample;
+  return {
+    sample: connected && sample !== staleSample ? sample : null,
+    failed: result._tag === "Failure",
+  };
+}
+
+function MachineLoadRows({
+  environmentId,
+  snapshot,
+  barClassName,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly snapshot: HostResourcesSnapshot;
+  readonly barClassName?: string;
+}) {
+  const gt = useGT();
+  const pressure = useAtomValue(environmentHostPressureAtom, (pressures) =>
+    pressures.get(environmentId),
+  );
   const usedMemory = snapshot.totalMemoryBytes - snapshot.availableMemoryBytes;
   const storage = summarizeHostStorage(snapshot);
   const cpuTone = toneOf(pressure?.cpu);
   const ioTone = toneOf(pressure?.io);
   const ioDetail = gt`Some tasks are waiting for disk reads or writes.`;
+  return (
+    <>
+      <UsageRow
+        label={gt({ context: "machine load row label" })`CPU`}
+        fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
+        tone={cpuTone}
+        muted
+        barClassName={barClassName}
+        value={
+          snapshot.cpuUtilization === null
+            ? gt`Unavailable`
+            : `${percentOf(snapshot.cpuUtilization)}%`
+        }
+        tooltip={
+          <span className="text-foreground">
+            {cpuTone === null
+              ? gt`${plural(
+                  { count: snapshot.cpuCount },
+                  {
+                    one: part`${{ count: snapshot.cpuCount }} CPU`,
+                    other: part`${{ count: snapshot.cpuCount }} CPUs`,
+                  },
+                )}`
+              : gt`Some tasks are waiting for a free CPU.`}
+          </span>
+        }
+      />
+      <UsageRow
+        label={gt({ context: "machine load row label" })`Memory`}
+        fill={
+          snapshot.totalMemoryBytes > 0 ? percentOf(usedMemory / snapshot.totalMemoryBytes) : null
+        }
+        tone={toneOf(pressure?.memory)}
+        muted
+        barClassName={barClassName}
+        value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
+        tooltip={
+          <span className="text-foreground">
+            {pressure?.memory === undefined || pressure.memory === "none"
+              ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
+              : gt`Agents keep waiting while the system frees up memory.`}
+          </span>
+        }
+      />
+      {storage !== null ? (
+        <UsageRow
+          label={gt({ context: "machine load row label" })`Disk`}
+          fill={storage.primary.usedPercent}
+          tone={toneOf(pressure?.disk)}
+          muted
+          barClassName={barClassName}
+          value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
+          ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
+          tooltip={
+            <DiskTooltip
+              storage={storage}
+              diskPressure={pressure?.disk}
+              pressureFreeBytes={pressure?.diskFreeBytes}
+            />
+          }
+        />
+      ) : null}
+      {ioTone !== null ? (
+        <UsageRow
+          label={gt({ context: "machine load row label" })`Disk I/O`}
+          fill={null}
+          tone={ioTone}
+          value={
+            ioTone === "error"
+              ? gt({ context: "disk I/O wait time" })`High wait time`
+              : gt({ context: "disk I/O wait time" })`Elevated wait time`
+          }
+          description={[ioDetail]}
+          tooltip={ioDetail}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** CPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
+export function ThreadDetailsMachineLoad({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const { sample } = useMachineLoad(environmentId);
+  if (sample === null) return null;
   return (
     <ThreadDetailsSection
       headingId="thread-details-machine-load-heading"
@@ -194,78 +294,91 @@ export function ThreadDetailsMachineLoad({
       showHeading={false}
       data-thread-details-compact-rows
     >
-      <div className="grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs">
-        <UsageRow
-          label={gt({ context: "machine load row label" })`CPU`}
-          fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
-          tone={cpuTone}
-          muted
-          value={
-            snapshot.cpuUtilization === null
-              ? gt`Unavailable`
-              : `${percentOf(snapshot.cpuUtilization)}%`
-          }
-          tooltip={
-            <span className="text-foreground">
-              {cpuTone === null
-                ? gt`${plural(
-                    { count: snapshot.cpuCount },
-                    {
-                      one: part`${{ count: snapshot.cpuCount }} CPU`,
-                      other: part`${{ count: snapshot.cpuCount }} CPUs`,
-                    },
-                  )}`
-                : gt`Some tasks are waiting for a free CPU.`}
-            </span>
-          }
+      <div className={MACHINE_LOAD_GRID_CLASS}>
+        <MachineLoadRows environmentId={environmentId} snapshot={sample} />
+      </div>
+    </ThreadDetailsSection>
+  );
+}
+
+const MACHINE_COLOR_CLASSES = [
+  "bg-green-500 dark:bg-green-300",
+  "bg-sky-500 dark:bg-sky-300",
+  "bg-yellow-500 dark:bg-yellow-300",
+  "bg-violet-500 dark:bg-violet-300",
+  "bg-pink-500 dark:bg-pink-300",
+  "bg-teal-600 dark:bg-teal-500",
+] as const;
+
+function ExternalMachineLoad({
+  environmentId,
+  colorClassName,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly colorClassName: string;
+}) {
+  const gt = useGT();
+  const nameId = useId();
+  const label = useEnvironmentLabel(environmentId);
+  const { sample, failed } = useMachineLoad(environmentId);
+  return (
+    <div
+      role="group"
+      aria-labelledby={nameId}
+      className="col-span-3 grid grid-cols-subgrid not-first:mt-1.5"
+    >
+      <div className="col-span-3 flex h-6 min-w-0 items-center gap-2 px-2.5">
+        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", colorClassName)} />
+        <span id={nameId} dir="auto" className="truncate font-medium text-foreground/80">
+          {label}
+        </span>
+        {sample === null && failed ? (
+          <span className="ms-auto shrink-0 text-muted-foreground">{gt`Unavailable`}</span>
+        ) : null}
+      </div>
+      {sample !== null ? (
+        <MachineLoadRows
+          environmentId={environmentId}
+          snapshot={sample}
+          barClassName={colorClassName}
         />
-        <UsageRow
-          label={gt({ context: "machine load row label" })`Memory`}
-          fill={
-            snapshot.totalMemoryBytes > 0 ? percentOf(usedMemory / snapshot.totalMemoryBytes) : null
-          }
-          tone={toneOf(pressure?.memory)}
-          muted
-          value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
-          tooltip={
-            <span className="text-foreground">
-              {pressure?.memory === undefined || pressure.memory === "none"
-                ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
-                : gt`Agents keep waiting while the system frees up memory.`}
-            </span>
-          }
-        />
-        {storage !== null ? (
-          <UsageRow
-            label={gt({ context: "machine load row label" })`Disk`}
-            fill={storage.primary.usedPercent}
-            tone={toneOf(pressure?.disk)}
-            muted
-            value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
-            ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
-            tooltip={
-              <DiskTooltip
-                storage={storage}
-                diskPressure={pressure?.disk}
-                pressureFreeBytes={pressure?.diskFreeBytes}
-              />
+      ) : null}
+    </div>
+  );
+}
+
+/** The same gauges for every other connected machine, each in its own color. */
+export function ThreadDetailsExternalMachinesLoad({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const machines = [...presentations].filter(
+    ([id, { connection }]) => id !== environmentId && connection.phase === "connected",
+  );
+  if (machines.length === 0) return null;
+  // Counts every saved machine, so a color survives disconnects, pinning and switching threads.
+  const colorOrder = [...catalog.entries.keys()].sort();
+  return (
+    <ThreadDetailsSection
+      headingId="thread-details-external-machines-load-heading"
+      title={gt`External machines load`}
+      showHeading={false}
+      data-thread-details-compact-rows
+    >
+      <div className={MACHINE_LOAD_GRID_CLASS}>
+        {machines.map(([id]) => (
+          <ExternalMachineLoad
+            key={id}
+            environmentId={id}
+            colorClassName={
+              MACHINE_COLOR_CLASSES[colorOrder.indexOf(id) % MACHINE_COLOR_CLASSES.length]!
             }
           />
-        ) : null}
-        {ioTone !== null ? (
-          <UsageRow
-            label={gt({ context: "machine load row label" })`Disk I/O`}
-            fill={null}
-            tone={ioTone}
-            value={
-              ioTone === "error"
-                ? gt({ context: "disk I/O wait time" })`High wait time`
-                : gt({ context: "disk I/O wait time" })`Elevated wait time`
-            }
-            description={[ioDetail]}
-            tooltip={ioDetail}
-          />
-        ) : null}
+        ))}
       </div>
     </ThreadDetailsSection>
   );

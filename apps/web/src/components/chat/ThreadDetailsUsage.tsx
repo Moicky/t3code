@@ -622,6 +622,7 @@ export function UsageRow({
   description = [],
   tooltip,
   muted = false,
+  barClassName,
   opensUsage = false,
 }: {
   readonly label: string;
@@ -636,6 +637,8 @@ export function UsageRow({
   readonly description?: readonly string[];
   readonly tooltip: ReactNode;
   readonly muted?: boolean;
+  /** Replaces the bar's tone color; the value still shows the tone. */
+  readonly barClassName?: string | undefined;
   readonly opensUsage?: boolean;
 }) {
   const gt = useGT();
@@ -671,13 +674,14 @@ export function UsageRow({
                 className={cn(
                   "absolute inset-y-0 left-0 rounded-full",
                   "forced-colors:bg-[Highlight]",
-                  tone === "error"
-                    ? "bg-error"
-                    : tone === "warning"
-                      ? "bg-warning"
-                      : muted
-                        ? "bg-muted-foreground"
-                        : "bg-foreground/80",
+                  barClassName ??
+                    (tone === "error"
+                      ? "bg-error"
+                      : tone === "warning"
+                        ? "bg-warning"
+                        : muted
+                          ? "bg-muted-foreground"
+                          : "bg-foreground/80"),
                 )}
                 style={{ width: `max(${fill}%, 6px)` }}
               />
