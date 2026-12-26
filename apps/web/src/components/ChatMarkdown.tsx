@@ -893,6 +893,7 @@ function useChatMarkdownState(
           const target = readPreparedConnection(environmentId)?.target ?? null;
           if (
             target !== null &&
+            !appAtomRegistry.get(clientHostEnvironmentAtom(environmentId)) &&
             resolveRemoteOpenState({
               target,
               routes: [],

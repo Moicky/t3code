@@ -334,7 +334,7 @@ import {
   serverEnvironment,
 } from "../state/server";
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
-import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
@@ -2072,13 +2072,13 @@ export default function ChatView(props: ChatViewProps) {
   const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
   const availableEditors =
     environmentById.get(openInEnvironmentId)?.serverConfig?.availableEditors ?? [];
-  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
+  const isClientHost = useIsClientHostEnvironment(openInEnvironmentId);
   const remoteOpenState = useRemoteOpenState(openInEnvironmentId);
   const showOpenInPicker = shouldShowOpenInPicker({
     activeProjectName: activeProject?.title,
     activeThreadEnvironmentId: openInEnvironmentId,
     primaryEnvironmentId: primaryEnvironment?.environmentId ?? null,
-    hostEnvironmentId,
+    isClientHost,
     remoteOpenMode: remoteOpenState.mode,
   });
   useOpenFavoriteEditorShortcut({

@@ -1,4 +1,6 @@
 import {
+  BearerConnectionProfile,
+  BearerConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionProfile,
@@ -64,6 +66,32 @@ describe("resolveRemoteOpenState", () => {
       mode: "remote-links",
       host: { kind: "tailscale", host: "sol.tail1234.ts.net" },
     });
+  });
+
+  it("opens locally when a paired server is reached over loopback, but not over an SSH tunnel", () => {
+    const pairedRoute = (httpBaseUrl: string) => {
+      const identity = { connectionId: "paired-1", environmentId, label: "sol" };
+      return {
+        target: new BearerConnectionTarget(identity),
+        profile: Option.some(
+          new BearerConnectionProfile({ ...identity, httpBaseUrl, wsBaseUrl: httpBaseUrl }),
+        ),
+      };
+    };
+    const local = pairedRoute("http://127.0.0.1:3774");
+    const tailnet = pairedRoute("https://sol.tail1234.ts.net:8443");
+    const modeFor = (routes: Parameters<typeof resolveRemoteOpenState>[0]["routes"]) =>
+      resolveRemoteOpenState({
+        target: routes[0]!.target,
+        routes,
+        isDesktopRenderer: true,
+        remoteOpenTargets: TAILSCALE_TARGETS,
+        hostEnvironmentId: "another-home",
+      }).mode;
+    expect(modeFor([local])).toBe("local-exec");
+    expect(modeFor([tailnet, local])).toBe("local-exec");
+    expect(modeFor([tailnet])).toBe("remote-links");
+    expect(modeFor([local, sshRoute({ alias: "sol", username: null })])).toBe("remote-links");
   });
 
   it("leaves a bare desktop SSH alias for the editor to resolve through SSH config", () => {

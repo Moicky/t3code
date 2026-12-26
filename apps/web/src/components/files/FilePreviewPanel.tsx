@@ -107,7 +107,6 @@ import { assetEnvironment } from "~/state/assets";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
-import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
@@ -1649,7 +1648,7 @@ function FilePreviewPanelContent({
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
+  const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
   const remoteOpenState = useRemoteOpenState(environmentId);
   const canRevealInFileManager = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -2048,7 +2047,7 @@ function FilePreviewPanelContent({
           </ScrollArea>
           {absolutePath &&
           (environmentId === primaryEnvironmentId ||
-            environmentId === hostEnvironmentId ||
+            isClientHost ||
             remoteOpenState.mode !== "local-exec") ? (
             <OpenInPicker
               environmentId={environmentId}
