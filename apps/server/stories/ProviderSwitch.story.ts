@@ -257,7 +257,7 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       Story.when(Thread.send(child, "explore")),
       Story.call(claude.forkThread, { threadId: child }),
       Story.succeed(claude.forkThread),
-      Story.turnStarts(child, "explore", { provider: claude }),
+      Story.turnStarts(child, /explore$/, { provider: claude }),
       Story.emit(Provider.assistantMessage(child, "FORK_FINDINGS")),
       Story.emit(Provider.turnCompleted(child)),
 

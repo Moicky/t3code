@@ -3143,7 +3143,12 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       const sourceCursor = "aaaaaaaa-0000-4000-8000-000000000002";
       const projectDir = NodePath.join(configDir, "projects", "-old-workspace");
       yield* fileSystem.makeDirectory(projectDir, { recursive: true });
-      const entry = (uuid: string, parentUuid: string | null, message: unknown) => ({
+      const entry = (
+        uuid: string,
+        parentUuid: string | null,
+        message: unknown,
+        extra: object = {},
+      ) => ({
         type: parentUuid === null ? "user" : "assistant",
         uuid,
         parentUuid,
@@ -3152,12 +3157,48 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
         isSidechain: false,
         timestamp: "2026-10-01T00:00:00.000Z",
         message,
+        ...extra,
       });
+      // Work the source still owns: a fork must not resume it or report it as dead.
+      const running = [
+        { backgroundTaskId: "bash1", stdout: "" },
+        { status: "async_launched", isAsync: true, agentId: "agent1" },
+        { status: "async_launched", taskId: "workflow1", taskType: "local_workflow" },
+        { taskId: "monitor1", persistent: true, timeoutMs: 0 },
+        { id: "cron1", humanSchedule: "Every 5 minutes", recurring: true },
+        { scheduledFor: 1, clampedDelaySeconds: 60 },
+      ];
+      const attachments = [
+        { type: "goal_status", met: false, sentinel: true, condition: "ship it" },
+        { type: "session_cron_carry", tasks: [{ id: "cron2", cron: "* * * * *", prompt: "p" }] },
+      ];
+      const chainId = (index: number) => `aaaaaaaa-0000-4000-8000-0000000001${10 + index}`;
+      const firstId = "aaaaaaaa-0000-4000-8000-000000000001";
+      const liveEntries = [
+        ...running.map((toolUseResult, index) => ({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: `tool-${index}`, content: "launched" }],
+          },
+          toolUseResult,
+        })),
+        {
+          type: "user",
+          message: { role: "user", content: "done" },
+          toolUseResult: { stdout: "kept" },
+        },
+        ...attachments.map((attachment) => ({ type: "attachment", attachment })),
+      ].map((extra, index) =>
+        entry(chainId(index), index === 0 ? firstId : chainId(index - 1), undefined, extra),
+      );
+      const sourcePath = NodePath.join(projectDir, `${NATIVE_SESSION}.jsonl`);
       yield* fileSystem.writeFileString(
-        NodePath.join(projectDir, `${NATIVE_SESSION}.jsonl`),
+        sourcePath,
         [
-          entry("aaaaaaaa-0000-4000-8000-000000000001", null, { role: "user", content: "hello" }),
-          entry(sourceCursor, "aaaaaaaa-0000-4000-8000-000000000001", {
+          entry(firstId, null, { role: "user", content: "hello" }),
+          ...liveEntries,
+          entry(sourceCursor, chainId(liveEntries.length - 1), {
             role: "assistant",
             content: [{ type: "text", text: "inherited answer" }],
           }),
@@ -3165,6 +3206,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
           .map((entry) => encodeJsonString(entry))
           .join("\n"),
       );
+      const sourceTranscript = yield* fileSystem.readFileString(sourcePath);
       const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
           ClaudeAdapter.layerQueryRunner.pipe(
@@ -3213,10 +3255,19 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       const forkedSessionId = forked.nativeThreadRef?.nativeId;
       assert.isString(forkedSessionId);
       assert.notEqual(forkedSessionId, NATIVE_SESSION);
-      assert.include(
-        yield* fileSystem.readFileString(NodePath.join(projectDir, `${forkedSessionId}.jsonl`)),
-        "inherited answer",
+      const forkTranscript = yield* fileSystem.readFileString(
+        NodePath.join(projectDir, `${forkedSessionId}.jsonl`),
       );
+      assert.include(forkTranscript, "inherited answer");
+      assert.equal(forkTranscript.split('"content":"launched"').length - 1, running.length);
+      assert.deepEqual(forkTranscript.match(/"toolUseResult":\{[^}]*\}/g), [
+        '"toolUseResult":{"stdout":"kept"}',
+      ]);
+      assert.deepEqual(forkTranscript.match(/"attachment":\{[^}]*\}/g), [
+        '"attachment":{"type":"goal_status","met":true,"sentinel":true,"condition":"ship it"}',
+        '"attachment":{"type":"session_cron_carry","tasks":[]}',
+      ]);
+      assert.equal(yield* fileSystem.readFileString(sourcePath), sourceTranscript);
       assert.equal(forked.forkedFrom?.providerThreadId, h.providerThread.id);
       assert.equal(forked.forkedFrom?.providerTurnId, providerTurnId);
 

@@ -301,6 +301,47 @@ export function detachClaudeCompactionTask(line: string, sourceSessionId: string
   return JSON.stringify(entry);
 }
 
+const FORKED_WORK_MARKERS = [
+  '"goal_status"',
+  '"session_cron_carry"',
+  '"backgroundTaskId"',
+  '"async_launched"',
+  '"persistent"',
+  '"humanSchedule"',
+  '"scheduledFor"',
+];
+
+/**
+ * On resume Claude restores a goal, cron jobs and wakeups from the transcript and reports the
+ * tasks and agents it finds there as dead. In a user's fork all of those still belong to the
+ * source. The model reads none of these fields, so the conversation stays as it was.
+ */
+export function detachClaudeForkedWork(line: string) {
+  if (!FORKED_WORK_MARKERS.some((marker) => line.includes(marker))) return line;
+  const entry: unknown = JSON.parse(line);
+  if (typeof entry !== "object" || entry === null) return line;
+  const attachment = field(entry, "attachment");
+  if (typeof attachment === "object" && attachment !== null) {
+    const type = field(attachment, "type");
+    if (type === "goal_status" && field(attachment, "met") !== true) {
+      // What `/goal clear` writes.
+      return JSON.stringify({ ...entry, attachment: { ...attachment, met: true, sentinel: true } });
+    }
+    if (type === "session_cron_carry") {
+      return JSON.stringify({ ...entry, attachment: { ...attachment, tasks: [] } });
+    }
+    return line;
+  }
+  const result = field(entry, "toolUseResult");
+  const startedWork =
+    typeof result === "object" &&
+    result !== null &&
+    (typeof field(result, "backgroundTaskId") === "string" ||
+      field(result, "status") === "async_launched" ||
+      ["persistent", "humanSchedule", "scheduledFor"].some((key) => Object.hasOwn(result, key)));
+  return startedWork && drop(entry, "toolUseResult") ? JSON.stringify(entry) : line;
+}
+
 /** The active branch from its first entry to the newest one, following `parentUuid`. */
 function activeChain(entries: ReadonlyArray<Entry>): ReadonlyArray<Entry> | undefined {
   // Other entries with an id, such as progress, can sit between two chain entries; the walk

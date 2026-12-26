@@ -119,6 +119,8 @@ import {
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
   previousTurnInterruptedOnFailure,
+  FORKED_THREAD_NOTE,
+  needsForkedThreadNote,
   SERVER_FAILURE_INTERRUPT_NOTE,
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
@@ -2009,6 +2011,14 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const turnContext = [
+        needsForkedThreadNote({
+          thread: projection.thread,
+          run,
+          runs: projection.runs,
+          slashCommandMessageIds: compactionMessageIds(),
+        })
+          ? FORKED_THREAD_NOTE
+          : "",
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

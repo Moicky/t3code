@@ -167,7 +167,7 @@ describe("Spec: Provider turn startup", () => {
                 sourceTurnOrdinals: [1],
               }),
               Story.succeed(Provider.forkThread),
-              ...Story.turnStarts(child, "Continue from the fork"),
+              ...Story.turnStarts(child, /Continue from the fork$/),
             ]
           : Story.turnStarts(
               child,
@@ -310,7 +310,7 @@ describe("Regressions: Provider turn startup", () => {
         Story.when(Thread.send(thread, "Keep the first decision")),
         Story.call(Provider.forkThread, { threadId: thread }),
         Story.succeed(Provider.forkThread),
-        Story.turnStarts(thread, "Keep the first decision"),
+        Story.turnStarts(thread, /Keep the first decision$/),
         Story.emit(Provider.turnCompleted(thread)),
         Story.when(Thread.send(thread, "Keep the second decision")),
         Story.turnStarts(thread, "Keep the second decision"),

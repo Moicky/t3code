@@ -27,9 +27,16 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.when(Thread.send(child, "try alternative approach")),
         Story.call(Provider.forkThread, { threadId: child }),
         Story.succeed(Provider.forkThread),
-        Story.turnStarts(child, "try alternative approach"),
+        Story.turnStarts(
+          child,
+          /belongs to the original thread and will not report here[\s\S]*try alternative approach$/,
+        ),
         Story.emit(Provider.turnCompleted(child)),
         Story.runs(child, ["completed"]),
+
+        // Only the first prompt says so.
+        Story.when(Thread.send(child, "second prompt")),
+        Story.turnStarts(child, "second prompt"),
       );
     },
   );
@@ -99,7 +106,7 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
       Story.when(Thread.send(child, "keep going")),
       Story.call(Provider.forkThread, { threadId: child }),
       Story.succeed(Provider.forkThread),
-      Story.turnStarts(child, "keep going"),
+      Story.turnStarts(child, /keep going$/),
       // The fork has no finished run yet, so the side chat reads what the fork inherited.
       Story.when(Thread.fork(child, side, { sideChat: true })),
       Story.when(Thread.send(side, "side question")),
@@ -234,14 +241,14 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.when(Thread.send(fork, "prototype optimization")),
         Story.call(Provider.forkThread, { threadId: fork }),
         Story.succeed(Provider.forkThread),
-        Story.turnStarts(fork, "prototype optimization"),
+        Story.turnStarts(fork, /prototype optimization$/),
         Story.emit(Provider.assistantMessage(fork, "FORK_BENCHMARK_2X_FASTER")),
         Story.emit(Provider.turnCompleted(fork)),
 
         Story.when(Thread.send(sibling, "second prototype")),
         Story.call(Provider.forkThread, { threadId: sibling }),
         Story.succeed(Provider.forkThread),
-        Story.turnStarts(sibling, "second prototype"),
+        Story.turnStarts(sibling, /second prototype$/),
         Story.emit(Provider.assistantMessage(sibling, "SIBLING_RESULT")),
         Story.emit(Provider.turnCompleted(sibling)),
 

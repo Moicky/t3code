@@ -6,6 +6,7 @@ import {
   ProviderThreadId,
   RunAttemptId,
   RunId,
+  ThreadId,
   TurnItemId,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -20,6 +21,7 @@ import {
   delegatedDeliveryFailedBeforePrompt,
   delegatedDeliveryStartRetry,
   isRestartNoteContinuation,
+  needsForkedThreadNote,
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
@@ -504,4 +506,31 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     }),
     { retryTaskIds: new Set([taskB, taskC]), delayMs: 30_000 },
   );
+});
+
+it("tells a fork its source's work is not its own until one of its prompts finishes", () => {
+  const source = ThreadId.make("thread:source");
+  const lineage = {
+    parentThreadId: source,
+    relationshipToParent: "fork" as const,
+    rootThreadId: source,
+  };
+  const needsNote = (
+    earlier: ReadonlyArray<OrchestrationV2Run["status"]>,
+    input: { readonly sideChat?: true; readonly slashCommands?: ReadonlyArray<number> } = {},
+  ) => {
+    const current = run(earlier.length + 1, claudeThread, { status: "starting" });
+    return needsForkedThreadNote({
+      thread: { lineage: { ...lineage, ...(input.sideChat ? { sideChat: true } : {}) } },
+      run: current,
+      runs: [...earlier.map((status, i) => run(i + 1, claudeThread, { status })), current],
+      slashCommandMessageIds: new Set((input.slashCommands ?? []).map((n) => `message:${n}`)),
+    });
+  };
+  assert.isTrue(needsNote([]));
+  assert.isTrue(needsNote(["failed", "rolled_back", "interrupted"]));
+  assert.isTrue(needsNote(["completed"], { slashCommands: [1] }));
+  assert.isFalse(needsNote(["completed"]));
+  assert.isFalse(needsNote([], { slashCommands: [1] }));
+  assert.isFalse(needsNote([], { sideChat: true }));
 });

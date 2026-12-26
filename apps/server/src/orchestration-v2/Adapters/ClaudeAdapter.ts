@@ -46,6 +46,7 @@ import {
   type ClaudeTranscriptReadOptions,
   claudePreparedCompactionTail,
   detachClaudeCompactionTask,
+  detachClaudeForkedWork,
   isUnusedClaudeCompaction,
 } from "./claudePreparedCompaction.ts";
 
@@ -15694,7 +15695,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const projectsDir = yield* claudeProjectsDir;
           let newest: { readonly path: string; readonly mtime: number } | undefined;
           for (const project of directoryCandidateNames(
-            yield* fileSystem.readDirectoryEntries(projectsDir),
+            yield* fileSystem.readDirectoryEntries(projectsDir).pipe(
+              Effect.catchIf(
+                (error) => error.reason._tag === "NotFound",
+                () => Effect.succeed([]),
+              ),
+            ),
           )) {
             const candidate = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
             const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
@@ -17542,16 +17548,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // Rewrites the copy through a sibling file, so a failure leaves the copy as it was.
-        const detachCopyTasks = Effect.fn("ClaudeAdapter.detachCopyTasks")(function* (
+        const detachCopyWork = Effect.fn("ClaudeAdapter.detachCopyWork")(function* (
           copyPath: string,
-          sourceSessionId: string,
+          detachLine: (line: string) => string,
         ) {
           const nextPath = `${copyPath}.${yield* random.uuidV4()}.tmp`;
           let changed = false;
           let output: Array<Uint8Array> = [];
           const detach = (bytes: Uint8Array) => {
             const line = new TextDecoder().decode(bytes);
-            const detached = detachClaudeCompactionTask(line, sourceSessionId);
+            const detached = detachLine(line);
             if (detached === line) return bytes;
             changed = true;
             return Buffer.from(detached);
@@ -17833,7 +17839,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   "Claude could not detach background tasks from the copy",
                 );
               }
-              yield* detachCopyTasks(copy.path, sourceNativeThreadId);
+              yield* detachCopyWork(copy.path, (line) =>
+                detachClaudeCompactionTask(line, sourceNativeThreadId),
+              );
             }
             const compaction = yield* compactCopy(live, threadId, prepared.nativeThreadId).pipe(
               Effect.timeout(CLAUDE_BACKGROUND_COMPACTION_TIMEOUT),
@@ -18740,6 +18748,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 threadId: forkInput.targetThreadId,
                 providerSessionId: input.providerSessionId,
               });
+              const forkPath = yield* locateClaudeTranscript(forked.sessionId);
+              if (forkPath === undefined) {
+                yield* Effect.logWarning(
+                  "Claude fork transcript not found; its work stays attached",
+                  {
+                    threadId: forkInput.targetThreadId,
+                  },
+                );
+              } else {
+                yield* detachCopyWork(forkPath, detachClaudeForkedWork);
+              }
               yield* Ref.update(openedNativeThreads, (current) => {
                 const updated = new Set(current);
                 updated.add(forked.sessionId);

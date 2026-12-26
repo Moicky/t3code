@@ -332,6 +332,33 @@ export function previousTurnInterruptedOnFailure(input: {
 export const SERVER_FAILURE_INTERRUPT_NOTE =
   "Note: T3 Code stopped your previous turn because of a server error, not because of the user. A tool call reported as rejected or interrupted by the user in that turn was cut short by that error; no person asked you to stop.";
 
+/**
+ * Whether a fork's copied history can still name work it does not own without the agent knowing.
+ * A failed, stopped or rewound prompt may not have told it, so only a finished one ends the note.
+ */
+export function needsForkedThreadNote(input: {
+  readonly thread: Pick<OrchestrationV2AppThread, "lineage">;
+  readonly run: Pick<OrchestrationV2Run, "userMessageId">;
+  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "status" | "userMessageId">>;
+  readonly slashCommandMessageIds: ReadonlySet<string>;
+}): boolean {
+  const { lineage } = input.thread;
+  return (
+    lineage.relationshipToParent === "fork" &&
+    // A side chat's own context already says so.
+    lineage.sideChat !== true &&
+    !input.slashCommandMessageIds.has(input.run.userMessageId) &&
+    !input.runs.some(
+      (candidate) =>
+        (candidate.status === "completed" || candidate.status === "waiting") &&
+        !input.slashCommandMessageIds.has(candidate.userMessageId),
+    )
+  );
+}
+
+export const FORKED_THREAD_NOTE =
+  "Note: this thread is a fork that starts with a copy of another thread's conversation. Any goal, subagent, background command, monitor or scheduled job started in that conversation belongs to the original thread and will not report here. Do not wait for, continue or restart any of them unless the user asks.";
+
 type ProviderTurnState = Pick<
   OrchestrationV2ProviderTurn,
   "runAttemptId" | "providerThreadId" | "status" | "promptDropped"
