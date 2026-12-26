@@ -1,9 +1,6 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 

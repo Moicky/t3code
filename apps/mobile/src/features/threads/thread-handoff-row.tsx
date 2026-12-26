@@ -18,17 +18,15 @@ import {
   resolveProviderSwitchBack,
 } from "@t3tools/client-runtime/usage-failover";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2ModelSwitch,
   OrchestrationV2ProjectedTurnItem,
-  ProviderInstanceId,
-  RunId,
-  ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { resolveEnvironmentMachineKind, type ServerProvider } from "@t3tools/contracts/server";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 import { Pressable, View, type ColorValue } from "react-native";

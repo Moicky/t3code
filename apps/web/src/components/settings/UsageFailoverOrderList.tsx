@@ -2,7 +2,8 @@ import {
   moveUsageFailoverInstance,
   usageFailoverGroups,
 } from "@t3tools/client-runtime/usage-failover";
-import { PROVIDER_DISPLAY_NAMES, type ProviderInstanceId } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as GitHubAgentEnvironment from "./gitHubAgentEnvironment.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -33,7 +33,12 @@ const forCheckout = (input: {
     const make = yield* GitHubAgentEnvironment.make;
     const environment = yield* make("/repo");
     return Object.fromEntries(
-      Object.entries(environment).map(([name, value]) => [name, Redacted.value(value)]),
+      Object.entries(environment).map(([name, value]) => [
+        name,
+        value.label === undefined
+          ? Redacted.value(value)
+          : { token: Redacted.value(value), account: value.label },
+      ]),
     );
   }).pipe(
     Effect.provide(
@@ -89,7 +94,7 @@ describe("GitHubAgentEnvironment", () => {
           credential: work,
         }),
       ).toEqual({
-        GH_TOKEN: "work-token",
+        GH_TOKEN: { token: "work-token", account: "github.com/work" },
         // A push over HTTPS goes through gh too, so it acts as the same login.
         GIT_CONFIG_COUNT: "3",
         GIT_CONFIG_KEY_0: "credential.https://github.com.helper",

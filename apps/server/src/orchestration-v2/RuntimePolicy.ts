@@ -1,13 +1,9 @@
-import {
-  isRuntimeModeAbove,
-  managedRuntimeModeCeilingMessage,
-  ModelSelection,
-  OrchestrationV2AppThread,
-  ProjectId,
-  ProviderInstanceId,
-  RuntimeMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -191,7 +187,7 @@ export const layerFromProjectStore: Layer.Layer<
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);
         // The turn can still run in its own cwd, as a single-folder thread does.
-        const workspace = yield* workspaceFolders
+        const readWorkspace = workspaceFolders
           .forThread({
             projectId: input.thread.projectId,
             worktreePath: input.thread.worktreePath,
@@ -205,33 +201,39 @@ export const layerFromProjectStore: Layer.Layer<
           );
         // A variable set on the provider instance itself wins; a GitHub token there names who
         // that agent is, so git's credentials that point at the chosen login go too.
-        const instanceSets = yield* serverSettings.getSettings.pipe(
-          Effect.map(
-            (settings) =>
-              new Set(
-                (
-                  settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []
-                ).map((variable) => variable.name),
-              ),
-          ),
-          Effect.orElseSucceed(() => new Set<string>()),
-        );
-        const instanceSetsToken = instanceSets.has("GH_TOKEN") || instanceSets.has("GITHUB_TOKEN");
-        // Git config entries are numbered, so ours and the instance's never mix.
-        const instanceSetsGitConfig = [...instanceSets].some((name) =>
-          name.startsWith("GIT_CONFIG_"),
-        );
-        const dropped = (name: string) =>
-          instanceSets.has(name) ||
-          (name.startsWith("GIT_CONFIG_") && (instanceSetsToken || instanceSetsGitConfig)) ||
-          (name === "GH_TOKEN" && instanceSetsToken) ||
-          // A team only goes with the token chosen beside it.
-          (name === "T3_VERCEL_SCOPE" && instanceSets.has("VERCEL_TOKEN"));
-        const environment = Object.fromEntries(
-          Object.entries(yield* agentEnvironment.forCheckout(cwd)).filter(
-            ([name]) => !dropped(name),
-          ),
-        );
+        const readEnvironment = Effect.gen(function* () {
+          const instanceSets = yield* serverSettings.getSettings.pipe(
+            Effect.map(
+              (settings) =>
+                new Set(
+                  (
+                    settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []
+                  ).map((variable) => variable.name),
+                ),
+            ),
+            Effect.orElseSucceed(() => new Set<string>()),
+          );
+          const instanceSetsToken =
+            instanceSets.has("GH_TOKEN") || instanceSets.has("GITHUB_TOKEN");
+          // Git config entries are numbered, so ours and the instance's never mix.
+          const instanceSetsGitConfig = [...instanceSets].some((name) =>
+            name.startsWith("GIT_CONFIG_"),
+          );
+          const dropped = (name: string) =>
+            instanceSets.has(name) ||
+            (name.startsWith("GIT_CONFIG_") && (instanceSetsToken || instanceSetsGitConfig)) ||
+            (name === "GH_TOKEN" && instanceSetsToken) ||
+            // A team only goes with the token chosen beside it.
+            (name === "T3_VERCEL_SCOPE" && instanceSets.has("VERCEL_TOKEN"));
+          return Object.fromEntries(
+            Object.entries(yield* agentEnvironment.forCheckout(cwd)).filter(
+              ([name]) => !dropped(name),
+            ),
+          );
+        });
+        const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
+          concurrency: 2,
+        });
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),

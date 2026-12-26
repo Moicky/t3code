@@ -1,13 +1,14 @@
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import {
+  requireSettingsSecretLiteral,
+  type SettingsSecretValue,
+} from "@t3tools/contracts/settingsSecretValue";
 import { gitConfigEntriesEnv } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import {
-  requireSettingsSecretLiteral,
-  type ServerSettings,
-  type SettingsSecretValue,
-} from "@t3tools/contracts";
-import {
   accountProfileFor,
+  type HostAccountChoice,
   hostAccountsFor,
   readSourceControlHostSettings,
 } from "@t3tools/source-control-core/shared/definition";
@@ -24,12 +25,20 @@ import {
 
 const NONE: Readonly<Record<string, Redacted.Redacted<string>>> = {};
 
+const choosesLogin = ({ account, owners = {}, repositories = {} }: HostAccountChoice) =>
+  account !== undefined || Object.keys(owners).length > 0 || Object.keys(repositories).length > 0;
+
+const setsProfile = ({ profile, ownerProfiles = {}, repositoryProfiles = {} }: HostAccountChoice) =>
+  profile !== undefined ||
+  Object.keys(ownerProfiles).length > 0 ||
+  Object.keys(repositoryProfiles).length > 0;
+
 /**
  * Git's credential config for `host`, appended to the config `inherited` already passes git: the
  * helpers the user's config lists are reset to gh's, which hands git `GH_TOKEN`, so a push over
  * HTTPS acts as `login`.
  */
-export function gitCredentialEnvironment(
+function gitCredentialEnvironment(
   host: string,
   login: string,
   inherited: NodeJS.ProcessEnv,
@@ -83,10 +92,13 @@ export const make = Effect.gen(function* () {
     const override = environment.GH_REPO?.trim();
     const fromEnvironment = override ? parseGitHubRepositorySelector(override, defaultHost) : null;
     if (fromEnvironment !== null) return fromEnvironment;
-    const [remotes, resolved] = yield* Effect.all([
-      gitRead(cwd, ["remote", "-v"]),
-      gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]),
-    ]);
+    const [remotes, resolved] = yield* Effect.all(
+      [
+        gitRead(cwd, ["remote", "-v"]),
+        gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]),
+      ],
+      { concurrency: 2 },
+    );
     return resolveGitHubRepository({ remotes, resolved, hostHint: undefined, defaultHost }).locator;
   });
 
@@ -107,7 +119,9 @@ export const make = Effect.gen(function* () {
       return NONE;
     }
     return {
-      GH_TOKEN: credential.value.token,
+      GH_TOKEN: Redacted.make(Redacted.value(credential.value.token), {
+        label: `${host}/${credential.value.account}`,
+      }),
       ...redactAll(gitCredentialEnvironment(host, credential.value.account, environment, platform)),
     };
   });
@@ -139,12 +153,18 @@ export const make = Effect.gen(function* () {
     cwd: string,
     purpose: "agent" | "git" = "agent",
   ) {
-    const locator = yield* repositoryOf(cwd);
-    if (locator === null) return NONE;
-    const repository = `${locator.owner}/${locator.name}`;
     const settings = yield* sourceControlHost.settings.get.pipe(Effect.option);
     if (Option.isNone(settings)) return NONE;
     const github = readGitHub(settings.value);
+    // Runs on every turn start: don't spawn git unless an account rule could apply.
+    const mayApply = Object.entries(github.hosts).some(
+      ([host, choice]) =>
+        setsProfile(choice) || (GitHubCredentials.isGitHubDotCom(host) && choosesLogin(choice)),
+    );
+    if (!mayApply) return NONE;
+    const locator = yield* repositoryOf(cwd);
+    if (locator === null) return NONE;
+    const repository = `${locator.owner}/${locator.name}`;
     const profile = accountProfileFor(github, locator.host, repository);
     // A commit or push needs no Vercel token, and resolving one can wait on a secret provider.
     const vercel = purpose === "agent" ? profile.vercel : undefined;

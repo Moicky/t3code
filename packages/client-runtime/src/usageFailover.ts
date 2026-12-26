@@ -1,14 +1,12 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   OrchestrationV2ProviderSwitchReason,
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ServerProvider,
-} from "@t3tools/contracts";
-import { isProviderAvailable } from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";
 import { msg, select, type Msg } from "gt-i18n";
 
 /** A usage failover that moved run `runId` to `toInstanceId`, or null. */
