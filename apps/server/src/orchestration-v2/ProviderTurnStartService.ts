@@ -117,6 +117,7 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as ThreadAgent from "./ThreadAgent.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -511,6 +512,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const resolveAgent = yield* ThreadAgent.makeResolve;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -1662,7 +1664,26 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy = resolvedPolicy.success;
+      const agentName = projection.thread.agentName;
+      const resolvedAgent =
+        agentName === undefined
+          ? undefined
+          : yield* resolveAgent({ driverKind: providerThread.driver, name: agentName }).pipe(
+              Effect.result,
+            );
+      if (resolvedAgent?._tag === "Failure") {
+        yield* settleStartFailure({
+          signal: "thread-agent-unavailable",
+          title: "The thread's agent is unavailable",
+          error: resolvedAgent.failure,
+          message: resolvedAgent.failure.message,
+        });
+        return;
+      }
+      const resolvedRuntimePolicy =
+        resolvedAgent === undefined
+          ? resolvedPolicy.success
+          : { ...resolvedPolicy.success, agent: resolvedAgent.success };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

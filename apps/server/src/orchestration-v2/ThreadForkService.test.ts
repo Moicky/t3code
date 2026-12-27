@@ -136,101 +136,105 @@ const planFork = (
     });
   }).pipe(Effect.provide(ThreadForkService.layer));
 
-it.effect("resets a fork's pin, snooze, settle and delegation state but keeps its origin", () =>
-  Effect.gen(function* () {
-    const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };
-    const watch = {
-      startedAt: "2026-06-10T12:00:00.000Z",
-      headSha: "abc123",
-      failedChecks: [],
-      passed: false,
-      passedChecks: [],
-      remarksThrough: "2026-06-10T12:00:00.000Z",
-      remarkIds: [],
-      conflicting: false,
-      wakes: 0,
-    };
-    const sourceThread: OrchestrationV2AppThread = {
-      ...makeSourceThread(),
-      lastSnoozeWakeAt: snoozedAt,
-      pinnedAt: snoozedAt,
-      pinOrderKey: "a0",
-      activeOrderKey: "a1",
-      autoSettleDisabledAt: snoozedAt,
-      delegatedFrom: {
-        environmentId: EnvironmentId.make("linked-environment"),
-        threadId: ThreadId.make("linked-parent"),
-        title: "Linked parent",
-      },
-      launchedFrom: { threadId: ThreadId.make("launching-thread") },
-      handoff: {
-        state: "departed",
-        handoffId: "handoff:fork-source",
-        environmentId: EnvironmentId.make("linked-environment"),
-        label: "Linked laptop",
-        threadId: ThreadId.make("linked-moved-source"),
-      },
-      pullRequests: [
-        {
-          host: "github.com",
-          repository: "acme/app",
-          number: 42,
-          url: "https://github.com/acme/app/pull/42",
-          source: "agent",
-          reviewTarget: true,
-          linkedAt: "2026-06-10T12:00:00.000Z",
-          snapshot: null,
-          stack: null,
-          watch,
-          endedWatch: watch,
+it.effect(
+  "resets a fork's pin, snooze, settle and delegation state but keeps its origin and agent",
+  () =>
+    Effect.gen(function* () {
+      const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };
+      const watch = {
+        startedAt: "2026-06-10T12:00:00.000Z",
+        headSha: "abc123",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: "2026-06-10T12:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const sourceThread: OrchestrationV2AppThread = {
+        ...makeSourceThread(),
+        agentName: "reviewer",
+        lastSnoozeWakeAt: snoozedAt,
+        pinnedAt: snoozedAt,
+        pinOrderKey: "a0",
+        activeOrderKey: "a1",
+        autoSettleDisabledAt: snoozedAt,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("linked-environment"),
+          threadId: ThreadId.make("linked-parent"),
+          title: "Linked parent",
         },
-      ],
-      historyOrigin: "v1_import",
-      linkOrigin,
-      tags: ["private"],
-    };
-    const sourceRun = makeSourceRun("completed");
-    const result = yield* planFork(sourceRun, {
-      ...makeSourceProjection(sourceRun),
-      thread: sourceThread,
-    });
+        launchedFrom: { threadId: ThreadId.make("launching-thread") },
+        handoff: {
+          state: "departed",
+          handoffId: "handoff:fork-source",
+          environmentId: EnvironmentId.make("linked-environment"),
+          label: "Linked laptop",
+          threadId: ThreadId.make("linked-moved-source"),
+        },
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/app",
+            number: 42,
+            url: "https://github.com/acme/app/pull/42",
+            source: "agent",
+            reviewTarget: true,
+            linkedAt: "2026-06-10T12:00:00.000Z",
+            snapshot: null,
+            stack: null,
+            watch,
+            endedWatch: watch,
+          },
+        ],
+        historyOrigin: "v1_import",
+        linkOrigin,
+        tags: ["private"],
+      };
+      const sourceRun = makeSourceRun("completed");
+      const result = yield* planFork(sourceRun, {
+        ...makeSourceProjection(sourceRun),
+        thread: sourceThread,
+      });
 
-    assert.isNull(result.targetThread.snoozedUntil);
-    assert.isNull(result.targetThread.snoozedAt);
-    assert.isNull(result.targetThread.lastSnoozeWakeAt);
-    assert.isNull(result.targetThread.pinnedAt);
-    assert.isNull(result.targetThread.pinOrderKey);
-    assert.isNull(result.targetThread.activeOrderKey);
-    assert.isNull(result.targetThread.autoSettleDisabledAt);
-    assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
-    assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
-    assert.isUndefined(result.targetThread.pullRequests?.[0]?.watch);
-    assert.isUndefined(result.targetThread.pullRequests?.[0]?.endedWatch);
-    assert.isUndefined(result.targetThread.delegatedFrom);
-    assert.isUndefined(result.targetThread.launchedFrom);
-    assert.isUndefined(result.targetThread.handoff);
-    assert.equal(result.targetThread.historyOrigin, "v1_import");
-    assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
-    assert.deepEqual(result.targetThread.tags, ["private"]);
-    assert.equal(result.targetThread.projectId, sourceThread.projectId);
-    assert.equal(result.targetThread.providerInstanceId, sourceThread.providerInstanceId);
-    assert.deepEqual(result.targetThread.modelSelection, sourceThread.modelSelection);
-    assert.equal(result.targetThread.runtimeMode, sourceThread.runtimeMode);
-    assert.equal(result.targetThread.interactionMode, sourceThread.interactionMode);
-    assert.equal(result.targetThread.branch, sourceThread.branch);
-    assert.equal(result.targetThread.worktreePath, sourceThread.worktreePath);
-    assert.isNull(result.targetThread.activeProviderThreadId);
-    assert.deepEqual(result.targetThread.lineage, {
-      parentThreadId: sourceThreadId,
-      relationshipToParent: "fork",
-      rootThreadId: sourceThreadId,
-    });
-    assert.deepEqual(result.targetThread.forkedFrom, {
-      type: "run",
-      threadId: sourceThreadId,
-      runId: sourceRunId,
-    });
-  }),
+      assert.isNull(result.targetThread.snoozedUntil);
+      assert.isNull(result.targetThread.snoozedAt);
+      assert.isNull(result.targetThread.lastSnoozeWakeAt);
+      assert.isNull(result.targetThread.pinnedAt);
+      assert.isNull(result.targetThread.pinOrderKey);
+      assert.isNull(result.targetThread.activeOrderKey);
+      assert.isNull(result.targetThread.autoSettleDisabledAt);
+      assert.equal(result.targetThread.pullRequests?.[0]?.number, 42);
+      assert.isUndefined(result.targetThread.pullRequests?.[0]?.reviewTarget);
+      assert.isUndefined(result.targetThread.pullRequests?.[0]?.watch);
+      assert.isUndefined(result.targetThread.pullRequests?.[0]?.endedWatch);
+      assert.isUndefined(result.targetThread.delegatedFrom);
+      assert.isUndefined(result.targetThread.launchedFrom);
+      assert.isUndefined(result.targetThread.handoff);
+      assert.equal(result.targetThread.historyOrigin, "v1_import");
+      assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
+      assert.deepEqual(result.targetThread.tags, ["private"]);
+      assert.equal(result.targetThread.projectId, sourceThread.projectId);
+      assert.equal(result.targetThread.providerInstanceId, sourceThread.providerInstanceId);
+      assert.deepEqual(result.targetThread.modelSelection, sourceThread.modelSelection);
+      assert.equal(result.targetThread.agentName, "reviewer");
+      assert.equal(result.targetThread.runtimeMode, sourceThread.runtimeMode);
+      assert.equal(result.targetThread.interactionMode, sourceThread.interactionMode);
+      assert.equal(result.targetThread.branch, sourceThread.branch);
+      assert.equal(result.targetThread.worktreePath, sourceThread.worktreePath);
+      assert.isNull(result.targetThread.activeProviderThreadId);
+      assert.deepEqual(result.targetThread.lineage, {
+        parentThreadId: sourceThreadId,
+        relationshipToParent: "fork",
+        rootThreadId: sourceThreadId,
+      });
+      assert.deepEqual(result.targetThread.forkedFrom, {
+        type: "run",
+        threadId: sourceThreadId,
+        runId: sourceRunId,
+      });
+    }),
 );
 
 it.effect("does not carry the source's rollback, limit recovery, move or title job state", () =>

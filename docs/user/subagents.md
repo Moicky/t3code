@@ -11,6 +11,12 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 > Tip: Type `@` and part of a model name (such as `@opus` or `@opus:opencode`) in your prompt to tell the agent which model to delegate to without changing the current thread's model.
 
+## Delegate to your own agents
+
+Ask for one of your agents by name ("have the reviewer agent check this") and the delegated subagent runs with that agent's instructions, plus its model and effort unless you ask for others. The agent must be defined for the provider the subagent runs on: Claude, Codex, or Antigravity. On a linked machine, the agent must be defined there.
+
+Each new turn uses the agent as it is defined then. If it was deleted, or the thread moved to a provider that lacks it, the turn fails and says so.
+
 ## Follow and manage subagents
 
 - Expand the work duration and select a subagent to see its timeline. Use **Show more** to reveal the remaining agents in place and **Show less** to shorten the list. On mobile, tap the agent count beside the collapsed duration to open **Agents**.

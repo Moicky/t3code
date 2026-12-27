@@ -159,6 +159,7 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import * as ThreadAgent from "../orchestration-v2/ThreadAgent.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -369,6 +370,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
+    ...(task.agentName === undefined ? {} : { agentName: task.agentName }),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus:
@@ -1788,6 +1790,7 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const resolveAgent = yield* ThreadAgent.makeResolve;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
@@ -2404,6 +2407,47 @@ const make = Effect.gen(function* () {
     return {
       modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
       supportedRuntimeModes: provider.supportedRuntimeModes,
+    };
+  });
+
+  const requireAgent = Effect.fn("OrchestratorMcpService.requireAgent")(function* (
+    instanceId: ModelSelection["instanceId"],
+    name: string,
+  ) {
+    const provider = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    );
+    if (provider === undefined) {
+      return yield* failure(
+        "provider_unavailable",
+        `Provider instance ${instanceId} is not registered.`,
+      );
+    }
+    const agent = yield* resolveAgent({ driverKind: provider.driver, name }).pipe(
+      Effect.mapError((error) => failure("invalid_request", error.message)),
+    );
+    return { provider, agent };
+  });
+
+  /** The target with the agent's own model and effort, each only where the caller chose none. */
+  const agentTarget = Effect.fn("OrchestratorMcpService.agentTarget")(function* (
+    requested: OrchestratorMcpTarget | undefined,
+    inherited: ModelSelection,
+    name: string,
+  ) {
+    const { provider, agent } = yield* requireAgent(inherited.instanceId, name);
+    const model = requested?.model ?? ThreadAgent.agentModel(provider, agent);
+    const effort = ThreadAgent.agentEffort(provider, agent, model ?? inherited.model);
+    const chosen = requested?.options;
+    const options =
+      effort === undefined ||
+      chosen?.length === 0 ||
+      chosen?.some((option) => option.id === effort.id)
+        ? chosen
+        : [...(chosen ?? []), effort];
+    return {
+      agentName: agent.name,
+      target: { ...requested, providerInstanceId: inherited.instanceId, model, options },
     };
   });
 
@@ -3037,7 +3081,7 @@ const make = Effect.gen(function* () {
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (input.agent == null && parent !== undefined && parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -3046,8 +3090,16 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      const modelSelection =
+      const inheritedSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      const runAs =
+        input.agent == null
+          ? undefined
+          : yield* requireAgent(inheritedSelection.instanceId, input.agent);
+      const modelSelection =
+        runAs === undefined
+          ? inheritedSelection
+          : ThreadAgent.agentModelSelection(runAs.provider, runAs.agent, inheritedSelection);
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3076,6 +3128,7 @@ const make = Effect.gen(function* () {
             : "new_thread",
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection,
+        ...(input.agent === undefined ? {} : { agentName: runAs?.agent.name ?? null }),
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
@@ -3173,6 +3226,10 @@ const make = Effect.gen(function* () {
           (threadId === null) === (existing.threadId === null)
             ? existing.workspaceStrategy
             : yield* scheduledTaskWorkspaceStrategy(threadId !== null, existing.projectId);
+        const runAs =
+          input.agent == null
+            ? undefined
+            : yield* requireAgent(existing.modelSelection.instanceId, input.agent);
         const upsertInput: ScheduledTaskUpsertInput = {
           id: existing.id,
           requireExisting: true,
@@ -3197,7 +3254,15 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
-          modelSelection: existing.modelSelection,
+          modelSelection:
+            runAs === undefined
+              ? existing.modelSelection
+              : ThreadAgent.agentModelSelection(
+                  runAs.provider,
+                  runAs.agent,
+                  existing.modelSelection,
+                ),
+          ...(input.agent === undefined ? {} : { agentName: runAs?.agent.name ?? null }),
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
@@ -3645,14 +3710,23 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const targetInput = {
         parent,
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      };
+      const inheritedTarget = yield* resolveTargetRechecking(targetInput);
+      const runAs =
+        input.agent === undefined || isRetryOfAcceptedDelegation
+          ? undefined
+          : yield* agentTarget(input.target, inheritedTarget.modelSelection, input.agent);
+      const target =
+        runAs === undefined
+          ? inheritedTarget
+          : yield* resolveTargetRechecking({ ...targetInput, target: runAs.target });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3763,6 +3837,7 @@ const make = Effect.gen(function* () {
               parentNodeId,
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
+              ...(runAs === undefined ? {} : { agentName: runAs.agentName }),
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,

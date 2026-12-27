@@ -37,6 +37,8 @@ export interface AgentModel {
 export interface AgentLaunch {
   /** Where its files are: the project's checkout by default, or a worktree of its own. */
   readonly workspace?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+  /** The user-defined agent it runs as, with that agent's model unless the step names one. */
+  readonly agent?: string | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
 }
@@ -72,7 +74,7 @@ export type AgentResult = typeof AgentResult.Type;
 /** What a continued thread says to options that only shape a new one. */
 export const launchOnContinue = new WorkflowAgentError({
   reason:
-    "`workspace`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
+    "`workspace`, `agent`, `runtimeMode` and `interactionMode` shape a new thread. A continued `thread` keeps how it started.",
 });
 
 /** A project named by its folder instead of its id. */

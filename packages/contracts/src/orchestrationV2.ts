@@ -13,6 +13,7 @@ import {
   AgentFeedbackRequestStatus,
   AgentFeedbackTrace,
 } from "./agentFeedback.ts";
+import { LibraryItemName } from "./agentLibrary.ts";
 import {
   GitRefName,
   CheckpointId,
@@ -636,6 +637,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   /** Local branches from a previous move. The original child threads stay on the source. */
   movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
+  /** The agent definition its turns run as. Set at creation; subagents never inherit it. */
+  agentName: Schema.optional(LibraryItemName),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
     Schema.Union([
@@ -2873,6 +2876,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+  agentName: Schema.optional(LibraryItemName),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2984,6 +2988,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
+  agentName: OrchestrationV2ThreadShell.fields.agentName,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
   latestRunStartedAt: OrchestrationV2ThreadShell.fields.latestRunStartedAt,
@@ -3722,6 +3727,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    agentName: Schema.optional(LibraryItemName),
     reviewPullRequest: Schema.optional(
       Schema.Struct({
         ...ThreadPullRequestKey.fields,
@@ -4232,6 +4238,8 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    /** The agent the child runs as, already resolved for its provider. */
+    agentName: Schema.optional(LibraryItemName),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),

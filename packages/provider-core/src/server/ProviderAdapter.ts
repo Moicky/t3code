@@ -15,6 +15,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { LibraryAgent } from "@t3tools/contracts/agentLibrary";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -88,6 +89,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    * A `Redacted` label names the account, so a renewed token is not taken for another login.
    */
   environment: Schema.optional(Schema.Record(Schema.String, Schema.Redacted(Schema.String))),
+  /** The agent definition the thread runs as, read again for every turn. */
+  agent: Schema.optional(LibraryAgent),
 });
 export type ProviderAdapterRuntimePolicy = typeof ProviderAdapterRuntimePolicy.Type;
 

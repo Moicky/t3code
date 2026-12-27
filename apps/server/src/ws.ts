@@ -181,6 +181,7 @@ import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as AgentLibrary from "./agentLibrary/AgentLibrary.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3492,6 +3493,7 @@ const layerWsRpc = (
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const agentLibrary = yield* AgentLibrary.AgentLibrary;
         // The service's messages are built from its own attributes, so they are safe to send.
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
           new WorkflowRequestError({ message: error.message });
@@ -4077,6 +4079,13 @@ const layerWsRpc = (
           [WS_METHODS.workflowsSaveDefinition]: (input) =>
             workflowDefinitions.save(input.name, input.source),
           [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+          [WS_METHODS.agentLibraryList]: (_input) => agentLibrary.list,
+          [WS_METHODS.agentLibraryGet]: (input) => agentLibrary.get(input),
+          [WS_METHODS.agentLibraryPut]: (input) => agentLibrary.put(input),
+          [WS_METHODS.agentLibraryRemove]: (input) => agentLibrary.remove(input),
+          [WS_METHODS.agentLibraryInspectSource]: (input) => agentLibrary.inspectSource(input),
+          [WS_METHODS.agentLibraryInstallSkill]: (input) => agentLibrary.installSkill(input),
+          [WS_METHODS.agentLibraryCheckUpdates]: (_input) => agentLibrary.checkUpdates,
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

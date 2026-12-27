@@ -27,6 +27,7 @@ import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
+import { isThreadAgentError } from "../../../orchestration-v2/ThreadAgent.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
@@ -519,9 +520,25 @@ const launchesThread = McpToolAccess.startsThreads(
                 (settings) => resolveProjectSettings(settings, projectId, project).settings,
               ),
             );
+      const agentName = input.agent;
+      const withAgentModel = (modelSelection: ModelSelection) =>
+        agentName === undefined || replaying
+          ? Effect.succeed(modelSelection)
+          : ThreadLaunch.ThreadLaunchService.pipe(
+              Effect.flatMap((launches) =>
+                launches.agentModelSelection({ agentName, modelSelection }),
+              ),
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
+              ),
+            );
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
+        const requestedSelection =
+          input.useAgentModel === true
+            ? yield* withAgentModel(input.modelSelection)
+            : input.modelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
         // The thread runs in this folder, whose own provider config can add models and options.
@@ -636,7 +653,7 @@ const launchesThread = McpToolAccess.startsThreads(
           Effect.flatMap((registry) => registry.getProviders),
         ),
       };
-      const modelSelection =
+      const defaultedSelection =
         launchedModel ??
         validatedModelSelection ??
         caller?.modelSelection ??
@@ -658,12 +675,16 @@ const launchesThread = McpToolAccess.startsThreads(
             }).selection
           : null) ??
         undefined;
-      if (modelSelection === undefined)
+      if (defaultedSelection === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
+      const modelSelection =
+        input.modelSelection === undefined
+          ? yield* withAgentModel(defaultedSelection)
+          : defaultedSelection;
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -689,6 +710,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),
         modelSelection,
+        ...(agentName === undefined ? {} : { agentName }),
         runtimeMode: startedRuntimeMode,
         interactionMode,
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
@@ -736,6 +758,12 @@ const launchesThread = McpToolAccess.startsThreads(
           }
           // The administrator's ceiling refuses the mode; say so rather than "unavailable".
           if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
+            return new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.cause.message,
+            });
+          }
+          if (error._tag === "ThreadLaunchError" && isThreadAgentError(error.cause)) {
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.cause.message,

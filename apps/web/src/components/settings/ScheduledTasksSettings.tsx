@@ -1,3 +1,4 @@
+import type { LibraryHarness } from "@t3tools/contracts/agentLibrary";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -261,6 +262,12 @@ const EMPTY_DRAFT: DraftState = {
   coalesceWindowSeconds: "",
   filters: [],
   savedFilters: [],
+};
+
+const AGENT_HARNESSES: Partial<Record<string, LibraryHarness>> = {
+  claudeAgent: "claude",
+  codex: "codex",
+  antigravity: "antigravity",
 };
 
 const TASK_TEMPLATE_ICONS: Record<ScheduledTaskTemplate["id"], ReactNode> = {
@@ -1746,6 +1753,22 @@ function ScheduledTaskEditorForm({
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
+  const [agentName, setAgentName] = useState(task?.agentName ?? "");
+  const offersAgents = environment?.serverConfig?.environment.capabilities.agentLibrary === true;
+  const agentLibrary = useEnvironmentQuery(
+    connected && offersAgents
+      ? serverEnvironment.agentLibraryList({ environmentId, input: {} })
+      : null,
+    messages,
+  );
+  const agentsFor = (driverKind: string | undefined) => {
+    const harness = driverKind === undefined ? undefined : AGENT_HARNESSES[driverKind];
+    return harness === undefined
+      ? []
+      : (agentLibrary.data?.agents ?? []).filter(
+          (agent) => agent.problem === undefined && agent.harnesses.includes(harness),
+        );
+  };
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = scopedProjects
     .filter(
@@ -1806,6 +1829,12 @@ function ScheduledTaskEditorForm({
   const shownInstanceId = shownSelection?.instanceId ?? activeInstanceId;
   const shownModel = shownSelection?.model ?? "";
   const activeEntry = instanceEntries.find((entry) => entry.instanceId === activeInstanceId);
+  const agents = agentsFor(activeEntry?.driverKind);
+  const runsAsAgent =
+    offersAgents &&
+    draft.threadId === "" &&
+    activeEntry !== undefined &&
+    AGENT_HARNESSES[activeEntry.driverKind] !== undefined;
   const modelOptionsByInstance = getCustomModelOptionsByInstance(
     settings,
     providers,
@@ -1926,6 +1955,10 @@ function ScheduledTaskEditorForm({
         draft.runtimeMode,
       interactionMode: draft.interactionMode,
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
+      // A bound task keeps the agent its thread was started with.
+      ...(offersAgents && draft.threadId === ""
+        ? { agentName: runsAsAgent && agentName !== "" ? agentName : null }
+        : {}),
       creationSource: "web",
     };
     // Lock before React renders, and keep successful creates locked until the form closes.
@@ -1971,6 +2004,7 @@ function ScheduledTaskEditorForm({
                 const next = connectedEnvironments.find((entry) => entry.environmentId === id);
                 if (!next) return;
                 setEnvironmentId(next.environmentId);
+                setAgentName("");
                 setDraft((current) => ({
                   ...unbindDraftFromThread(current),
                   projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
@@ -2236,6 +2270,15 @@ function ScheduledTaskEditorForm({
                 onInstanceModelChange={(instanceId, model) => {
                   if (instanceId === activeSelection?.instanceId && model === activeSelection.model)
                     return;
+                  const driverKind = instanceEntries.find(
+                    (entry) => entry.instanceId === instanceId,
+                  )?.driverKind;
+                  if (
+                    driverKind !== activeEntry?.driverKind &&
+                    !agentsFor(driverKind).some((agent) => agent.name === agentName)
+                  ) {
+                    setAgentName("");
+                  }
                   setDraft((current) => ({
                     ...current,
                     modelSelection: createModelSelection(instanceId, model),
@@ -2262,6 +2305,26 @@ function ScheduledTaskEditorForm({
               ) : null}
             </div>
           </Field>
+
+          {runsAsAgent && (agents.length > 0 || agentName !== "") ? (
+            <Field label={gt`Agent`} htmlFor="scheduled-task-agent">
+              <Select value={agentName} onValueChange={(value) => setAgentName(value ?? "")}>
+                <SelectTrigger size="sm" id="scheduled-task-agent">
+                  <SelectValue>{agentName === "" ? gt`No agent` : agentName}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="">
+                    <T>No agent</T>
+                  </SelectItem>
+                  {agents.map((agent) => (
+                    <SelectItem key={agent.name} value={agent.name}>
+                      {agent.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </Field>
+          ) : null}
 
           <div className="space-y-3">
             {task?.schedule.type === "interval" &&

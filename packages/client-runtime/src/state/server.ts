@@ -55,6 +55,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
+  awaitAtomResult,
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentQueryAtomFamily,
@@ -71,6 +72,7 @@ import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import { readWrappedThreadHistory } from "./wrappedThreadHistory.ts";
+import { executeLibrarySync, planLibrarySync } from "../agentLibrarySync.ts";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -1506,6 +1508,32 @@ export function createServerEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: EnvironmentId; input: { name: string } }) =>
       JSON.stringify([environmentId, input.name]),
   };
+  const agentLibraryList = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:agent-library:list",
+    tag: WS_METHODS.agentLibraryList,
+  });
+  // One change on a machine's library at a time: a skill has to land before the agent that names it.
+  const agentLibraryScheduler = createAtomCommandScheduler();
+  const agentLibraryConcurrency = {
+    mode: "serial" as const,
+    key: ({ environmentId }: { environmentId: EnvironmentId }) => environmentId,
+  };
+  const agentLibraryGet = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:agent-library:get",
+    tag: WS_METHODS.agentLibraryGet,
+  });
+  const agentLibraryPut = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:agent-library:put",
+    tag: WS_METHODS.agentLibraryPut,
+    scheduler: agentLibraryScheduler,
+    concurrency: agentLibraryConcurrency,
+  });
+  const agentLibraryRemove = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:agent-library:remove",
+    tag: WS_METHODS.agentLibraryRemove,
+    scheduler: agentLibraryScheduler,
+    concurrency: agentLibraryConcurrency,
+  });
   const welcome = (target: {
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
@@ -2266,6 +2294,58 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsDeleteDefinition,
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
+    }),
+    agentLibraryList,
+    agentLibraryGet,
+    agentLibraryPut,
+    agentLibraryRemove,
+    agentLibraryInspectSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agent-library:inspect-source",
+      tag: WS_METHODS.agentLibraryInspectSource,
+    }),
+    agentLibraryInstallSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agent-library:install-skill",
+      tag: WS_METHODS.agentLibraryInstallSkill,
+      scheduler: agentLibraryScheduler,
+      concurrency: agentLibraryConcurrency,
+    }),
+    agentLibraryCheckUpdates: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agent-library:check-updates",
+      tag: WS_METHODS.agentLibraryCheckUpdates,
+    }),
+    // Works from the lists already read, and reads again only where it changed something. Runs
+    // queue, and a queued one plans from the lists as they are when it starts.
+    syncAgentLibrary: createRuntimeCommand(runtime, {
+      label: "environment-data:server:agent-library:sync",
+      concurrency: { mode: "latest", key: () => "sync" },
+      execute: Effect.fnUntraced(function* (
+        environmentIds: ReadonlyArray<EnvironmentId>,
+        registry: AtomRegistry.AtomRegistry,
+      ) {
+        const listAtom = (environmentId: EnvironmentId) =>
+          agentLibraryList({ environmentId, input: {} });
+        const { operations } = planLibrarySync(
+          environmentIds.flatMap((environmentId) => {
+            const result = registry.get(listAtom(environmentId));
+            return result._tag === "Success" ? [{ environmentId, list: result.value }] : [];
+          }),
+        );
+        if (operations.length === 0) return;
+        const changed = yield* executeLibrarySync(operations, {
+          get: (environmentId, input) => agentLibraryGet.run(registry, { environmentId, input }),
+          put: (environmentId, input) => agentLibraryPut.run(registry, { environmentId, input }),
+          remove: (environmentId, input) =>
+            agentLibraryRemove.run(registry, { environmentId, input }),
+        });
+        yield* Effect.forEach(
+          changed,
+          (environmentId) =>
+            awaitAtomResult(registry, listAtom(environmentId), { refresh: true }).pipe(
+              Effect.ignore,
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+      }),
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",

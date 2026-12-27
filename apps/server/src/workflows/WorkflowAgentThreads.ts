@@ -26,6 +26,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import { isThreadAgentError } from "../orchestration-v2/ThreadAgent.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -59,7 +60,9 @@ const refusalOf = (cause: unknown): string | undefined =>
       : undefined
     : isLaunchError(cause)
       ? refusalOf(cause.cause)
-      : undefined;
+      : isThreadAgentError(cause)
+        ? cause.message
+        : undefined;
 
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
@@ -234,6 +237,13 @@ const make = Effect.gen(function* () {
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
       }
+      const agentName = input.launch?.agent;
+      const launchSelection =
+        agentName === undefined || input.model !== undefined
+          ? modelSelection
+          : yield* launches
+              .agentModelSelection({ agentName, modelSelection })
+              .pipe(Effect.mapError(failed("Could not start the thread")));
       const launched = yield* launches
         .launch({
           commandId,
@@ -241,7 +251,8 @@ const make = Effect.gen(function* () {
           projectId,
           title: input.title,
           titleRenamed: true,
-          modelSelection,
+          modelSelection: launchSelection,
+          ...(agentName === undefined ? {} : { agentName }),
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },

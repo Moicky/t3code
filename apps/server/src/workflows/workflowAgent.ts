@@ -86,6 +86,7 @@ const AGENT_OPTIONS = [
   "quiet",
   "title",
   "workspace",
+  "agent",
   "runtimeMode",
   "interactionMode",
 ];
@@ -97,6 +98,7 @@ const NEW_THREAD_OPTIONS = [
   "model",
   "title",
   "workspace",
+  "agent",
   "runtimeMode",
   "interactionMode",
 ] as const;
@@ -266,11 +268,13 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   });
   const launch: AgentLaunch | undefined =
     options.workspace === undefined &&
+    options.agent === undefined &&
     options.runtimeMode === undefined &&
     options.interactionMode === undefined
       ? undefined
       : {
           workspace: options.workspace,
+          agent: options.agent,
           runtimeMode: options.runtimeMode,
           interactionMode: options.interactionMode,
         };

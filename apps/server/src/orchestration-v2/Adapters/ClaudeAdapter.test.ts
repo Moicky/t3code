@@ -699,6 +699,19 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(ClaudeAdapter.claudeResumeSessionAt(messages), head);
   });
 
+  it("runs as the thread's agent rather than one named in the launch arguments", () => {
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-agent",
+      resume: false,
+      cwd: "/workspace",
+      agentName: "reviewer",
+      settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs: "--agent other" },
+    });
+    assert.equal(options.agent, "reviewer");
+    assert.isUndefined(options.extraArgs?.agent);
+  });
+
   it.each([
     ["--permission-mode acceptEdits", "acceptEdits"],
     ["--dangerously-skip-permissions", "bypassPermissions"],
@@ -928,7 +941,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
-  it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
+  it("invalidates live-query reuse when MCP credentials, the agent or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = makeMcpSession(threadId);
     const queryPolicy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(
@@ -953,6 +966,15 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }),
     );
     assert.notEqual(rotatedKey, initialKey);
+    const agent = { name: "reviewer", description: "Reviews", prompt: "Review.", skills: [] };
+    const agentKeys = [undefined, agent, { ...agent, prompt: "Review twice." }].map((agentKey) =>
+      ClaudeAdapter.claudeEffectiveQueryPolicyKey(queryPolicy, {
+        ...overrides,
+        ...(agentKey === undefined ? {} : { agentKey }),
+      }),
+    );
+    assert.equal(agentKeys[0], initialKey);
+    assert.lengthOf(new Set(agentKeys), 3);
     const keyFor = (folderPath?: string) =>
       ClaudeAdapter.claudeEffectiveQueryPolicyKey(
         queryPolicy,

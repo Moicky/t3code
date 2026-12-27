@@ -57,7 +57,10 @@ import {
   t3AcpInstructions,
   t3AcpPromptWithInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  threadAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -3382,6 +3385,8 @@ describe("AcpAdapter", () => {
       // A model change can resend just the runtime block after a plain follow-up.
       const followUp = prompt.slice(0, 65_000);
       assert.deepEqual(yield* replayed([`${followUp}${runtimeBlock}`]), [followUp]);
+      const agentBlock = `${runtimeBlock}\n\n${threadAgentInstructions({ name: "reviewer", prompt: "Review." })}`;
+      assert.deepEqual(yield* replayed(["Continue.", agentBlock]), ["Continue."]);
       assert.deepEqual(yield* replayed(["Continue.", runtimeBlock.trimStart()]), ["Continue."]);
       // Each chunk is cut on its own: only the runtime text goes, not the user's tail.
       const splitFollowUp = `${"a".repeat(15_000)}${"b".repeat(64_997)}END`;

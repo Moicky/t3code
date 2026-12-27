@@ -257,6 +257,7 @@ export const make = Effect.gen(function* () {
       agentMcpServerUpdates: true,
       projectMcpServerEdits: true,
       secretSourceCheck: true,
+      agentLibrary: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,

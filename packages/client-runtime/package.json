@@ -44,6 +44,8 @@
     "./contract-labels": "./src/contractLabels.ts",
     "./mcp-server-form": "./src/mcpServerForm.ts",
     "./typed-text": "./src/typedText.ts",
+    "./agent-library-form": "./src/agentLibraryForm.ts",
+    "./agent-library-sync": "./src/agentLibrarySync.ts",
     "./argument-rows": "./src/argumentRows.ts",
     "./custom-model-editor": "./src/customModelEditor.ts",
     "./grouped-row-drag": "./src/groupedRowDrag.ts",

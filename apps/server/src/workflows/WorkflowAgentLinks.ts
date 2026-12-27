@@ -218,6 +218,25 @@ export const make = Effect.gen(function* () {
         reason: "An agent step needs a `project` to start in, or a `thread` to continue.",
       });
     }
+    if (input.launch?.agent !== undefined) {
+      const { capabilities } = yield* links.resolve(environment as EnvironmentId).pipe(
+        Effect.mapError(PeerMcpClient.fromLinkError),
+        Effect.retry(retried),
+        Effect.mapError(
+          (error) =>
+            new WorkflowAgentError({
+              reason: refused(environment, "t3_thread_launch", error),
+              final: isFinal(error),
+            }),
+        ),
+      );
+      if (capabilities.agentLibrary !== true) {
+        return yield* new WorkflowAgentError({
+          reason: `Environment ${environment} cannot run a thread as an agent yet. Update T3 Code there, or drop \`agent\`.`,
+          final: true,
+        });
+      }
+    }
     const projectId = isProjectPath(input.project)
       ? yield* projectAt(environment, input.project)
       : input.project;
@@ -229,6 +248,7 @@ export const make = Effect.gen(function* () {
         projectId,
         title: input.title,
         ...(input.model === undefined ? {} : { modelSelection: input.model }),
+        ...(input.launch?.agent === undefined ? {} : { agent: input.launch.agent }),
         ...(input.launch?.runtimeMode === undefined
           ? {}
           : { runtimeMode: input.launch.runtimeMode }),

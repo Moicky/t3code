@@ -63,6 +63,25 @@ describe("Spec: Provider turn startup", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "fails the turn, without a provider call, when the thread's agent is not defined",
+    () => {
+      const thread = Thread.ref("missing-agent");
+      return story(
+        Story.when(Thread.create(thread, { agentName: "reviewer" })),
+        Story.when(Thread.send(thread, "Review the change")),
+        Story.runs(thread, ["failed"]),
+        Story.projection(thread, ({ turnItems }) => {
+          const error = turnItems.findLast((item) => item.type === "error");
+          assert.equal(
+            error?.failure?.message,
+            'Agent "reviewer" is not defined for Codex in this environment.',
+          );
+        }),
+      );
+    },
+  );
+
   it.effect("gives actionable guidance when native resume needs a new message", () => {
     const thread = Thread.ref("resume-unsupported");
     return Story.make({ name: "resume-unsupported" })(

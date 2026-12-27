@@ -33,6 +33,8 @@ import {
   Settings2Icon,
   ShieldCheckIcon,
   SmartphoneIcon,
+  ScrollTextIcon,
+  UserRoundCogIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -111,6 +113,8 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/snap-shot": SnapShotIcon,
   "/settings/providers": BotIcon,
   "/settings/tools": PlugIcon,
+  "/settings/agents": UserRoundCogIcon,
+  "/settings/skills": ScrollTextIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
   "/settings/devices": SmartphoneIcon,

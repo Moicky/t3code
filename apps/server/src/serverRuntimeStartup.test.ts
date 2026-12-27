@@ -417,6 +417,7 @@ const layerStartupDependencies = (options: {
                 instanceId: input.modelSelection.instanceId,
               }),
             )),
+        agentModelSelection: ({ modelSelection }) => Effect.succeed(modelSelection),
         checkWorktreeBase: () => Effect.void,
         isNonGitProject: () => Effect.succeed(false),
         childWorktreeRepositories: () => Effect.undefined,

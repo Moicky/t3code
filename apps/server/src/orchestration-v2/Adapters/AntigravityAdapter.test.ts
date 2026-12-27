@@ -828,6 +828,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
         const runtime = yield* flavor.makeRuntime({
           cwd: profileDirectory,
           mcpServers: [],
+          runtimePolicy: {},
         } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
         const dispatched = yield* Deferred.make<void>();
         const prompt = yield* Effect.forkChild(runtime.prompt({ prompt: [] }, { dispatched }), {
@@ -930,6 +931,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
       const runtime = yield* flavor.makeRuntime({
         cwd: profileDirectory,
         mcpServers: [],
+        runtimePolicy: {},
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
 
       const first = yield* Effect.forkChild(
@@ -998,6 +1000,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
       const runtime = yield* flavor.makeRuntime({
         cwd: profileDirectory,
         mcpServers: [],
+        runtimePolicy: {},
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
       yield* runtime.handleSessionUpdate(() => Effect.void);
 
@@ -1064,6 +1067,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
       const runtime = yield* flavor.makeRuntime({
         cwd: profileDirectory,
         mcpServers: [],
+        runtimePolicy: {},
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
 
       const first = yield* Effect.forkChild(
@@ -1087,6 +1091,48 @@ describe("AntigravityAdapter profile MCP wait", () => {
 });
 
 describe("AntigravityAdapter session open", () => {
+  it.effect.each([true, false])(
+    "gives the thread's agent once: in the system prompt when agy takes one (%s), else the prompt",
+    (append) =>
+      Effect.gen(function* () {
+        const agent = {
+          name: "reviewer",
+          description: "Reviews",
+          prompt: "Be strict.",
+          skills: [],
+        };
+        let sessionPrompt = "";
+        const agy = yield* openAgyHarness({
+          runtimePolicy: { agent },
+          runtime: (_index, input) => {
+            sessionPrompt = input.sessionSystemPromptAppend ?? "";
+            const start = agyStartResult();
+            return {
+              onStart: () =>
+                Effect.succeed({
+                  ...start,
+                  initializeResult: agyInit(undefined, {
+                    agentCapabilities: {
+                      _meta: { antigravity: { systemPrompt: { append } } },
+                    },
+                  }),
+                }),
+            };
+          },
+        });
+        const turn = Effect.fnUntraced(function* (text: string, prompt: string) {
+          yield* agy.thread.turn(text, {
+            runtimePolicy: { agent: { ...agent, prompt } },
+          });
+          return JSON.stringify(agy.controller().prompts().at(-1));
+        });
+        assert.include(sessionPrompt, "Be strict.");
+        assert.equal((yield* turn("one", "Be strict.")).includes("Be strict."), !append);
+        assert.notInclude(yield* turn("two", "Be strict."), "Be strict.");
+        assert.include(yield* turn("three", "Be kind."), "Be kind.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("keeps an opened session open for 30 minutes of idle", () =>
     Effect.gen(function* () {
       const agy = yield* openAgyHarness();

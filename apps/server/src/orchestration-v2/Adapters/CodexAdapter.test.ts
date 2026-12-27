@@ -348,6 +348,32 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("sends a long agent prompt whole, in ordered entries Codex does not truncate", () =>
+    Effect.gen(function* () {
+      const prompt = `Review.${"é".repeat(5_000)}Done.`;
+      const params = yield* CodexAdapter.buildCodexTurnStartParams({
+        nativeThreadId: "native-agent",
+        codexInput: [{ type: "text", text: "test" }],
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: null,
+          agent: { name: "reviewer", description: "Reviews", prompt, skills: [] },
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        hasT3Mcp: false,
+      });
+      const entries = Object.entries(params.additionalContext ?? {});
+      assert.deepEqual(
+        entries.map(([key]) => key),
+        ["t3_code_agent_001", "t3_code_agent_002", "t3_code_agent_003"],
+      );
+      const values = entries.map(([, entry]) => entry?.value ?? "");
+      assert.isTrue(values.every((value) => Buffer.byteLength(value) <= 4_000));
+      assert.include(values.join(""), prompt);
+    }),
+  );
+
   it.effect("sends MCP app model context as untrusted Codex context", () =>
     Effect.gen(function* () {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;

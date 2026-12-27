@@ -79,6 +79,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import * as ThreadAgent from "./ThreadAgent.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -132,6 +133,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  /** The agent a new thread runs as. Refused unless `modelSelection`'s provider has it. */
+  readonly agentName?: string;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -298,6 +301,11 @@ export class ThreadLaunchService extends Context.Service<
       ThreadLaunchResult,
       ThreadLaunchError | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
+    /** `modelSelection`, chosen for no thread yet, with the agent's own model and effort. */
+    readonly agentModelSelection: (input: {
+      readonly agentName: string;
+      readonly modelSelection: ModelSelection;
+    }) => Effect.Effect<ModelSelection, ThreadAgent.ThreadAgentError>;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
@@ -365,6 +373,7 @@ const make = Effect.gen(function* () {
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const resolveAgent = yield* ThreadAgent.makeResolve;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -1610,6 +1619,26 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const loadAgent = Effect.fnUntraced(function* (
+    name: string,
+    instanceId: ModelSelection["instanceId"],
+  ) {
+    const provider = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    );
+    const agent = yield* resolveAgent({ driverKind: provider?.driver ?? instanceId, name });
+    return { provider, agent };
+  });
+
+  const agentModelSelection: ThreadLaunchService["Service"]["agentModelSelection"] = Effect.fn(
+    "ThreadLaunchService.agentModelSelection",
+  )(function* ({ agentName, modelSelection }) {
+    const { provider, agent } = yield* loadAgent(agentName, modelSelection.instanceId);
+    return provider === undefined
+      ? modelSelection
+      : ThreadAgent.agentModelSelection(provider, agent, modelSelection);
+  });
+
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
     function* (request) {
       // Scratch has no Git repository. Normalize before folder allocation so
@@ -1640,6 +1669,11 @@ const make = Effect.gen(function* () {
       }
 
       const launchReceipt = yield* readReceipt(input, input.commandId);
+      if (input.agentName !== undefined && Option.isNone(launchReceipt)) {
+        yield* loadAgent(input.agentName, input.modelSelection.instanceId).pipe(
+          Effect.mapError(mapError(input, "create-thread")),
+        );
+      }
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,
@@ -1751,6 +1785,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.agentName === undefined ? {} : { agentName: input.agentName }),
               ...(input.group === undefined ? {} : { group: input.group }),
               ...(input.importedNativeThread === undefined
                 ? {}
@@ -2133,6 +2168,7 @@ const make = Effect.gen(function* () {
 
   return ThreadLaunchService.of({
     launch,
+    agentModelSelection,
     checkWorktreeBase,
     isNonGitProject,
     childWorktreeRepositories,

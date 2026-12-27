@@ -384,6 +384,7 @@ const fix = workflow(
       const written = yield* agent("write", {
         brief: "Write the fix.",
         project: payload.project,
+        agent: "fixer",
         ...(payload.environment === undefined ? {} : { environment: payload.environment }),
         ...(payload.issue === undefined
           ? {}
@@ -1606,6 +1607,7 @@ it.effect(
 
           const write = yield* agents.started(runId, "write/0");
           assert.equal(write.project, "p1");
+          assert.equal(write.launch?.agent, "fixer");
           assert.equal(write.thread, undefined);
           assert.deepStrictEqual(
             [write.outputSchema?.required, write.outputSchema?.additionalProperties],

@@ -168,7 +168,10 @@ import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  threadAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -865,10 +868,11 @@ export interface AcpAdapterFlavor {
    */
   readonly supportsImagePrompts?: boolean;
   /**
-   * True when this session's native system prompt carries T3's PR-linking instructions, so
-   * turns omit them. Must use the same negotiated check that sent them on session setup.
+   * True when this session's native system prompt carries T3's PR-linking instructions and the
+   * thread's agent, so turns omit them. Must use the same negotiated check that sent them on
+   * session setup.
    */
-  readonly sessionCarriesPullRequestLinking?: (
+  readonly sessionCarriesSystemPromptAppend?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
 }
@@ -12052,17 +12056,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
           );
-          const runtimeInstructions = buildRuntimeInstructions({
+          const sessionCarriesPrompt =
+            sessionSetup !== null &&
+            flavor.sessionCarriesSystemPromptAppend?.(sessionSetup.initializeResult) === true;
+          const agentTextOf = (policy: ProviderAdapter.ProviderAdapterRuntimePolicy) =>
+            policy.agent === undefined ? "" : threadAgentInstructions(policy.agent);
+          const agentText = agentTextOf(turnInput.runtimePolicy);
+          // The session's prompt has the agent as it was at open: none after a rollback opened it.
+          const sessionCarriesAgent =
+            sessionCarriesPrompt && agentTextOf(input.runtimePolicy) === agentText;
+          const baseInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             reasoningEffort:
               thoughtLevel?.type === "select" ? thoughtLevel.currentValue : undefined,
             runtimePolicy: turnInput.runtimePolicy,
-            pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+            pullRequestLinking: !sessionCarriesPrompt,
           });
+          const runtimeInstructions =
+            agentText === "" || sessionCarriesAgent
+              ? baseInstructions
+              : `${baseInstructions}\n\n${agentText}`;
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =

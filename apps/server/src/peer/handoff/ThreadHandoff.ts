@@ -864,6 +864,7 @@ const make = Effect.gen(function* () {
         ...(scratch === undefined ? { projectId } : {}),
         title: thread.title,
         modelSelection: thread.modelSelection,
+        ...(thread.agentName === undefined ? {} : { agentName: thread.agentName }),
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
         messages: yield* conversation(threadId, subagentReports(subagents, extras)),

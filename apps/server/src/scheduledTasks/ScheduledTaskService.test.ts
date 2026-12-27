@@ -1713,6 +1713,44 @@ it.effect("checks a task's destination thread only when the destination changes"
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a task keeps its agent until cleared or deleted, and only for threads it starts", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:test");
+    const threadId = ThreadId.make("thread:agent-destination");
+    yield* Effect.gen(function* () {
+      yield* seedThread(threadId, projectId);
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:agent");
+      const save = (input: Partial<ScheduledTaskUpsertInput>) =>
+        service
+          .upsert({
+            id,
+            title: "Review",
+            prompt: "Review the open changes",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            ...input,
+          })
+          .pipe(Effect.map(({ task }) => task.agentName));
+      assert.equal(yield* save({ agentName: "reviewer" }), "reviewer");
+      assert.equal(yield* save({}), "reviewer");
+      assert.isUndefined(yield* save({ agentName: null }));
+      const refused = yield* save({ agentName: "reviewer", threadId }).pipe(Effect.flip);
+      assert.include(refused.message, "Only a task that starts new threads can run as an agent.");
+
+      assert.equal(yield* save({ agentName: "reviewer" }), "reviewer");
+      yield* service.delete({ id });
+      assert.isUndefined(yield* save({}));
+    }).pipe(Effect.provide(makeScheduledTaskServiceLayer({ sql })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a task paused while the scheduler checks for a queued run does not start", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

@@ -65,6 +65,7 @@ import {
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -325,7 +326,13 @@ const make = Effect.gen(function* () {
               inheritedInstanceId: inherited.instanceId,
             });
       const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+        target.model ??
+        (instanceId === inherited.instanceId
+          ? inherited.model
+          : // The peer replaces it with the agent's own, and lists its models if that has none.
+            input.agent === undefined
+            ? undefined
+            : "inherit");
       if (model === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
@@ -373,6 +380,18 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
+      if (
+        input.agent !== undefined &&
+        (yield* links
+          .resolve(target.environmentId)
+          .pipe(Effect.mapError(PeerMcpClient.fromLinkError))).capabilities.agentLibrary !== true
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "This linked environment cannot run a task as an agent yet. Update T3 Code there, or omit agent.",
+        });
+      }
       // One key for the launch there and the record here, so a retry finds both.
       // Both are scoped to the provider session, as every key a caller passes is:
       // the forwarder scopes the launch's, and the record's names it.
@@ -384,6 +403,15 @@ const make = Effect.gen(function* () {
           projectId,
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+          // Only the peer can read the agent there, so it takes the agent's model.
+          ...(input.agent === undefined
+            ? {}
+            : {
+                agent: input.agent,
+                ...(target.model === undefined && target.options === undefined
+                  ? { useAgentModel: true }
+                  : {}),
+              }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.

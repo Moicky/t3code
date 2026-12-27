@@ -31,6 +31,8 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/agents"
+  | "/settings/skills"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -118,6 +120,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/agents": msg("Custom agents"),
+  "/settings/skills": msg("Skills"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -165,6 +169,8 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/agents",
+      "/settings/skills",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -1379,6 +1385,20 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/scheduled-tasks",
   },
   {
+    id: "custom-agents",
+    title: msg("Custom agents"),
+    to: "/settings/agents",
+    searchTerms: [
+      msg("subagents create prompt model tools sync machines claude codex antigravity"),
+    ],
+  },
+  {
+    id: "library-skills",
+    title: msg("Skills"),
+    to: "/settings/skills",
+    searchTerms: [msg("SKILL.md install github update harness sync machines")],
+  },
+  {
     id: "mcp-servers",
     title: msg("MCP servers"),
     to: "/settings/tools",
@@ -1851,6 +1871,8 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/agents": null,
+  "/settings/skills": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

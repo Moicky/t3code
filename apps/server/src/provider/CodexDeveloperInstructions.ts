@@ -1,6 +1,10 @@
+import type { LibraryAgent } from "@t3tools/contracts/agentLibrary";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  threadAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -37,6 +41,32 @@ export interface CodexRuntimeInfo {
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+}
+
+/** A thread's agent as context entries, split at the byte cap with keys that keep their order. */
+export function buildCodexAgentContext(
+  agent: Pick<LibraryAgent, "name" | "prompt">,
+): Record<string, V2AdditionalContextEntry> {
+  const parts: Array<string> = [];
+  let part = "";
+  let bytes = 0;
+  for (const char of threadAgentInstructions(agent)) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES) {
+      parts.push(part);
+      part = "";
+      bytes = 0;
+    }
+    part += char;
+    bytes += size;
+  }
+  parts.push(part);
+  return Object.fromEntries(
+    parts.map((value, index) => [
+      `t3_code_agent_${String(index + 1).padStart(3, "0")}`,
+      { kind: "application" as const, value },
+    ]),
+  );
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */

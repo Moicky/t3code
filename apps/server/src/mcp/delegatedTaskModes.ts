@@ -151,6 +151,7 @@ export const providerOptionDescriptors = (
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
   // Providers run a native slash command only when the prompt starts with one.
   return input.role === undefined ||
+    input.agent !== undefined ||
     input.role === "general" ||
     SLASH_COMMAND_PATTERN.test(input.task.trimStart())
     ? input.task

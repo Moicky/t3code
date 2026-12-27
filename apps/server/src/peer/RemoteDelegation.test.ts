@@ -88,7 +88,10 @@ import * as RemoteDelegation from "./RemoteDelegation.ts";
 // would for a local child.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true });
+const box = descriptorOf("environment-box", "Box", {
+  runScopedThreadWait: true,
+  agentLibrary: true,
+});
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
@@ -98,7 +101,7 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceStrategy"
+  "modelSelection" | "agentName" | "runtimeMode" | "interactionMode" | "workspaceStrategy"
 >;
 
 /** The thread the box launches for the task, which the test finishes. */
@@ -740,6 +743,8 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
+        agentModelSelection: ({ modelSelection: chosen }) =>
+          Effect.succeed({ ...chosen, model: "claude-opus-4-8" }),
         launch: (input) =>
           Ref.get(thread.runless).pipe(
             Effect.flatMap((runless) =>
@@ -750,6 +755,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
+                    ...(input.agentName === undefined ? {} : { agentName: input.agentName }),
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
                     workspaceStrategy: input.workspaceStrategy,
@@ -868,6 +874,7 @@ const boxClaude: ServerProvider = {
   checkedAt: "2026-09-13T00:00:00.000Z",
   models: [
     { slug: "claude-sonnet-4-6", name: "Claude Sonnet", isCustom: false, capabilities: null },
+    { slug: "claude-opus-4-8", name: "Claude Opus", isCustom: false, capabilities: null },
   ],
   slashCommands: [],
   skills: [],
@@ -1528,6 +1535,41 @@ it.effect("a task naming another driver there runs on it with the options saved 
       });
       expect(result.isError).toBe(false);
       expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual(saved);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task runs there as an agent, on that agent's model unless one is named", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a, b } = yield* setupDelegation();
+      for (const model of [undefined, "claude-sonnet-4-6"]) {
+        const result = yield* a.call("delegate_task", {
+          task: "Review the change.",
+          agent: "reviewer",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: "claudeAgent",
+            ...(model === undefined ? {} : { model }),
+          },
+          clientRequestId: `agent-${model}`,
+        });
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+          agentName: "reviewer",
+          modelSelection: { instanceId: "claude-box", model: model ?? "claude-opus-4-8" },
+        });
+      }
+
+      yield* Ref.set(b.descriptor, olderBox);
+      const refused = yield* a.call("delegate_task", {
+        task: "Review the change.",
+        agent: "reviewer",
+        target: { environmentId: box.environmentId },
+        clientRequestId: "agent-older-box",
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("cannot run a task as an agent yet");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

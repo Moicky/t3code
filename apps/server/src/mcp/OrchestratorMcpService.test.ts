@@ -45,6 +45,7 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -93,6 +94,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as AgentLibrary from "../agentLibrary/AgentLibrary.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -4546,6 +4548,122 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       }),
                   }),
               }),
+            ),
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "delegates as a user-defined agent with its model and effort unless one is chosen",
+    () =>
+      Effect.gen(function* () {
+        const claudeId = ProviderInstanceId.make("claudeAgent");
+        const effort = {
+          id: "effort",
+          role: "reasoning" as const,
+          label: "Effort",
+          type: "select" as const,
+          options: ["low", "high"].map((id) => ({ id, label: id })),
+        };
+        const providers: ReadonlyArray<ServerProvider> = [
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+          {
+            ...providerSnapshot({
+              instanceId: claudeId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+            }),
+            models: ["opus", "sonnet"].map((alias) => ({
+              slug: `claude-${alias}`,
+              name: alias,
+              aliases: [alias],
+              isCustom: false,
+              capabilities: { optionDescriptors: [effort] },
+            })),
+          },
+        ];
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-delegate-agent-" });
+        yield* fs.makeDirectory(`${home}/.claude/agents`, { recursive: true });
+        yield* fs.writeFileString(
+          `${home}/.claude/agents/reviewer.md`,
+          "---\nname: reviewer\ndescription: Reviews changes\nmodel: sonnet\neffort: high\n---\nReview.\n",
+        );
+        const layerLibrary = AgentLibrary.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(HostProcess.HomeDirectory, home),
+              Layer.succeed(HostProcess.Environment, {}),
+            ),
+          ),
+        );
+        const high = [{ id: "effort", value: "high" }];
+        for (const { target, expected } of [
+          { target: {}, expected: { model: "claude-sonnet", options: high } },
+          { target: { model: "claude-opus" }, expected: { model: "claude-opus", options: high } },
+          {
+            target: { options: { effort: "low" } },
+            expected: { model: "claude-sonnet", options: [{ id: "effort", value: "low" }] },
+          },
+        ]) {
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: claudeId,
+            model: expected.model,
+            status: "running",
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const delegate = Effect.fnUntraced(function* (agent: string) {
+              return yield* service.delegateTask(scope, {
+                task: "Review the change.",
+                role: "review",
+                agent,
+                target: yield* decodeTarget({ providerInstanceId: claudeId, ...target }),
+                mode: "async",
+                clientRequestId: `agent-${agent}`,
+              });
+            });
+            const refused = yield* delegate("unknown").pipe(Effect.flip);
+            assert.include(refused.message, 'Agent "unknown" is not defined for Claude');
+            assert.lengthOf(commands, 0);
+
+            yield* delegate("reviewer");
+            const command = commands[0];
+            assert(command?.type === "delegated_task.request");
+            assert.equal(command.agentName, "reviewer");
+            assert.deepEqual(command.modelSelection, { instanceId: claudeId, ...expected });
+            assert.notInclude(command.task, "Act as");
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers,
+                adapterInstanceIds: [codexInstanceId, claudeId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? parentProjection(commands.length > 0 ? [task] : [])
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                      }),
+                  }),
+              }).pipe(Layer.provide(layerLibrary)),
             ),
           );
         }

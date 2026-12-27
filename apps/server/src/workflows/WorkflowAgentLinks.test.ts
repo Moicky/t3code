@@ -262,6 +262,39 @@ it.effect("starts a thread there by the project's folder, with the step's key as
   }),
 );
 
+it.effect("runs a step as an agent there only when that environment has agents", () =>
+  Effect.gen(function* () {
+    for (const supported of [true, false]) {
+      const there = peer({ t3_thread_launch: [launched] });
+      const outcome = yield* Effect.gen(function* () {
+        const real = yield* PeerLinks.PeerLinks;
+        const links = yield* WorkflowAgentLinks.make.pipe(
+          Effect.provideService(PeerLinks.PeerLinks, {
+            ...real,
+            resolve: () =>
+              Effect.succeed({
+                capabilities: { agentLibrary: supported },
+              } as Effect.Success<ReturnType<typeof real.resolve>>),
+          }),
+        );
+        return yield* links
+          .start(
+            { ...input, project: "p-app", launch: { agent: "reviewer" } },
+            "env-b",
+            "workflow:k",
+            EnvironmentId.make("env-a"),
+          )
+          .pipe(Effect.result);
+      }).pipe(Effect.provide(there.layer));
+      assert.equal(outcome._tag, supported ? "Success" : "Failure");
+      assert.deepEqual(
+        there.calls.map((call) => call.arguments.agent),
+        supported ? ["reviewer"] : [],
+      );
+    }
+  }),
+);
+
 it.effect("registers a folder that is not a project there yet", () =>
   Effect.gen(function* () {
     for (const [projectPath, title] of [

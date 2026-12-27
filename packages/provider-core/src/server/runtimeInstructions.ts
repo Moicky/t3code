@@ -15,6 +15,13 @@ If the user wants no PR links, or this thread open after merges: unlink_pull_req
 If available, link_issue each issue you take on or file, even via CLI; skip ones you only read.
 </pull_request_linking>`;
 
+/** For harnesses that cannot start a session as an agent definition themselves. */
+export const threadAgentInstructions = (agent: {
+  readonly name: string;
+  readonly prompt: string;
+}) =>
+  `<agent_instructions>\nYou are the agent "${agent.name}". Follow its instructions for this whole conversation:\n\n${agent.prompt.trim()}\n</agent_instructions>`;
+
 /** Omit model and effort when the harness can change them without resending this text. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;

@@ -64,6 +64,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isThreadAgentError } from "../orchestration-v2/ThreadAgent.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -295,6 +296,8 @@ interface ScheduledTaskRow {
   readonly pending_outcome_message_id: MessageId | null;
   readonly run_count: number;
   readonly gate_script: string | null;
+  /** Absent from the due scan, whose tasks are read again before they run. */
+  readonly agent_name?: string | null;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
 }
@@ -461,6 +464,9 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   if (isThreadLaunchError(failure) && typeof failure.cause === "string") {
     return failure.cause;
   }
+  if (isThreadLaunchError(failure) && isThreadAgentError(failure.cause)) {
+    return failure.cause.message;
+  }
   return errorMessage(failure);
 }
 
@@ -525,6 +531,7 @@ const decodeRow = Effect.fnUntraced(
         : { lastRunInProgress: true }),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
+      ...(row.agent_name == null ? {} : { agentName: row.agent_name }),
       ...(webhook === undefined ? {} : { webhook }),
     });
   },
@@ -579,6 +586,20 @@ export const layer = Layer.effect(
   ScheduledTaskService,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // Not a migration: this fork's migration numbers would collide with upstream's.
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS scheduled_task_agents (
+        task_id TEXT PRIMARY KEY,
+        agent_name TEXT NOT NULL
+      )
+    `.pipe(Effect.orDie);
+    // Tasks are deleted in several places, so the row goes with its task here.
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS scheduled_task_agents_delete AFTER DELETE ON scheduled_tasks
+      BEGIN
+        DELETE FROM scheduled_task_agents WHERE task_id = OLD.task_id;
+      END
+    `.pipe(Effect.orDie);
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
@@ -676,6 +697,8 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        (SELECT agent_name FROM scheduled_task_agents
+          WHERE scheduled_task_agents.task_id = scheduled_tasks.task_id) AS agent_name,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -723,6 +746,8 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        (SELECT agent_name FROM scheduled_task_agents
+          WHERE scheduled_task_agents.task_id = scheduled_tasks.task_id) AS agent_name,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -1748,6 +1773,7 @@ export const layer = Layer.effect(
                       title: active.title,
                       titleRenamed: true,
                       modelSelection: active.modelSelection,
+                      ...(active.agentName === undefined ? {} : { agentName: active.agentName }),
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,
@@ -2484,6 +2510,24 @@ export const layer = Layer.effect(
       }
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const bindsAnotherThread = threadId !== null && threadId !== existingTask?.threadId;
+      const agentName =
+        input.agentName === undefined
+          ? bindsAnotherThread
+            ? undefined
+            : existingTask?.agentName
+          : (input.agentName ?? undefined);
+      // A task whose own first run made its thread keeps the agent that thread runs as.
+      if (
+        agentName !== undefined &&
+        threadId !== null &&
+        (bindsAnotherThread || agentName !== existingTask?.agentName)
+      ) {
+        return yield* taskError(
+          "Only a task that starts new threads can run as an agent. This one posts to an existing thread.",
+          { taskId: id },
+        );
+      }
       const { createdFrom } = existingTask ?? initial ?? input;
       const task: ScheduledTask = {
         id,
@@ -2515,6 +2559,7 @@ export const layer = Layer.effect(
         ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
         runCount: existingTask?.runCount ?? 0,
         ...(gateScript == null ? {} : { gateScript }),
+        ...(agentName === undefined ? {} : { agentName }),
       };
       yield* saveTask(
         task,
@@ -2524,6 +2569,14 @@ export const layer = Layer.effect(
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );
+      if (agentName !== existingTask?.agentName) {
+        yield* agentName === undefined
+          ? sql`DELETE FROM scheduled_task_agents WHERE task_id = ${id}`
+          : sql`
+              INSERT INTO scheduled_task_agents (task_id, agent_name) VALUES (${id}, ${agentName})
+              ON CONFLICT (task_id) DO UPDATE SET agent_name = excluded.agent_name
+            `;
+      }
       return (yield* findTask(id, origin)) ?? task;
     });
 
