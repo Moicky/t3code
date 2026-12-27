@@ -12,12 +12,12 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   executeLibrarySync,
-  keepCopyRecord,
   libraryRows,
-  newerElsewhere,
+  planKeepCopy,
   planLibraryRemoval,
   planLibrarySave,
   planLibrarySync,
+  sharedElsewhere,
   type LibraryEnvironment,
   type LibrarySyncClient,
 } from "./agentLibrarySync.ts";
@@ -28,6 +28,7 @@ const C = EnvironmentId.make("c");
 const ALL: LibrarySyncScope = { kind: "all" };
 const T1 = "2026-01-01T00:00:00.000Z";
 const T2 = "2026-01-02T00:00:00.000Z";
+const T3 = "2026-01-03T00:00:00.000Z";
 
 const fields = (name: string, digest: string) => ({
   name,
@@ -260,17 +261,32 @@ describe("editing a shared item", () => {
   const rowOf = (environments: ReadonlyArray<LibraryEnvironment>) =>
     libraryRows("skill", environments, planLibrarySync(environments))[0]!;
 
-  it("offers a newer version from another machine beside separate copies", () => {
-    const split = skill("lint", "both", { ...synced(T1, "l1"), problem: "They differ." });
-    const row = rowOf([
-      environment(A, { skills: [split] }),
-      environment(B, { skills: [skill("lint", "l2", synced(T2, "l2"))] }),
-    ]);
-    expect(newerElsewhere(row, split)?.environmentId).toBe(B);
-    // Keeping it is no edit; keeping a folder is one, which then replaces the newer version too.
-    expect(keepCopyRecord(row, split, "l2")).toEqual({ scope: ALL, updatedAt: T2 });
-    expect(keepCopyRecord(row, split, "l1")).toEqual({ scope: ALL });
-    expect(newerElsewhere(rowOf([environment(A, { skills: [split] })]), split)).toBeUndefined();
+  it("keeps one of a machine's separate copies without losing what others hold", () => {
+    const NOW = Date.parse(T3);
+    const split = (rest: Partial<LibrarySkillEntry>) =>
+      skill("lint", "both", { problem: "They differ.", ...rest });
+    const v2 = environment(B, { skills: [skill("lint", "l2", synced(T2, "l2"))] });
+    for (const entry of [split(synced(T1, "l1")), split({})]) {
+      const environments = [environment(A, { skills: [entry] }), v2];
+      const row = rowOf(environments);
+      const copy = { environmentId: A, entry };
+      expect(sharedElsewhere(row, copy)?.environmentId).toBe(B);
+      const keep = (digest: string, now = environments) =>
+        planKeepCopy(now, row, copy, digest, NOW);
+      expect(keep("l2")).toMatchObject({ changed: false, scope: ALL, updatedAt: T2 });
+      expect(keep("l1")).toMatchObject({ changed: false, scope: ALL, updatedAt: T3 });
+      const v3 = environment(B, { skills: [skill("lint", "l3", synced(T3, "l3"))] });
+      expect(keep("l1", [environments[0]!, v3]).changed).toBe(true);
+    }
+    const own = split(synced(T1, "l1", PRIVATE));
+    const row = rowOf([environment(A, { skills: [own] }), v2]);
+    const copy = { environmentId: A, entry: own };
+    expect(sharedElsewhere(row, copy)).toBeUndefined();
+    expect(planKeepCopy([], row, copy, "l1", NOW)).toEqual({
+      changed: false,
+      scope: PRIVATE,
+      leftOut: [],
+    });
   });
 
   it.effect("narrows to one machine for good, whoever was away", () =>

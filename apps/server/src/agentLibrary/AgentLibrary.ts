@@ -612,7 +612,7 @@ const make = Effect.gen(function* () {
 
   /** What the skill's folder holds, or why it cannot be carried whole. Reads no contents. */
   const scanSkill = Effect.fn("AgentLibrary.scanSkill")(function* (folder: string) {
-    const files: Array<{ path: string; file: string; mode: number }> = [];
+    const files: Array<{ path: string; file: string; mode: number; size: number }> = [];
     const links = new Map<string, string>();
     const emptyFolders: Array<string> = [];
     // Untraced: one span per skill is enough, not one per folder in it.
@@ -654,7 +654,12 @@ const make = Effect.gen(function* () {
           continue;
         }
         if (info.value.type !== "File") return `${relative} is not a regular file.`;
-        files.push({ path: relative, file, mode: info.value.mode & 0o777 });
+        files.push({
+          path: relative,
+          file,
+          mode: info.value.mode & 0o777,
+          size: Number(info.value.size),
+        });
       }
       return undefined;
     });
@@ -697,8 +702,14 @@ const make = Effect.gen(function* () {
       const scan = yield* scanSkill(folder);
       if (scan.problem !== undefined) return { folder, digest: "", problem: scan.problem };
       const hash = skillHash();
-      for (const { path: relative, file } of scan.files) {
+      for (const { path: relative, file, size } of scan.files) {
         hash.startFile();
+        // A stream sets up a whole chunk's buffer however small the file is.
+        if (size <= HASH_CHUNK_BYTES) {
+          hash.addBase64(yield* readBase64(file));
+          hash.endFile(relative);
+          continue;
+        }
         // Base64 turns 3 bytes into 4 characters, so only whole threes can be encoded on their own.
         let rest = Buffer.alloc(0);
         yield* fs.stream(file, { chunkSize: HASH_CHUNK_BYTES }).pipe(

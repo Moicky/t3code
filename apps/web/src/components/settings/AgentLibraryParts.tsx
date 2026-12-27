@@ -1,7 +1,7 @@
 import {
   comparableCopies,
   differingCopies,
-  newerElsewhere,
+  sharedElsewhere,
   type LibraryRow,
 } from "@t3tools/client-runtime/agent-library-sync";
 import { libraryItemText } from "@t3tools/client-runtime/agent-library-form";
@@ -302,14 +302,14 @@ export function LibraryItemRow({
   const reviewSplit = async (copy: LibraryRow["copies"][number]) => {
     setBusy(true);
     const byDigest = Map.groupBy(differingCopies(copy.entry), ({ digest }) => digest);
-    const newer = newerElsewhere(row, copy.entry);
+    const shared = sharedElsewhere(row, copy);
     const loaded = await Promise.all([
       ...[...byDigest].map(async ([digest, folders]) => ({
         title: list(folders.map(({ folder }) => folder)),
         keep: ({ item }: LibraryGetResult) => keepSkillCopy(row, copy, item, digest),
         result: await getLibraryItem(copy.environmentId, kind, name, folders[0]!.folder),
       })),
-      ...(newer === undefined || byDigest.has(newer.entry.digest) ? [] : [newer]).map(
+      ...(shared === undefined || byDigest.has(shared.entry.digest) ? [] : [shared]).map(
         async ({ environmentId }) => ({
           title: labelIn(library, environmentId),
           keep: ({ item, digest }: LibraryGetResult) => keepSkillCopy(row, copy, item, digest),

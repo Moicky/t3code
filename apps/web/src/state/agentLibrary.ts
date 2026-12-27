@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   comparableCopies,
-  keepCopyRecord,
   libraryRows,
+  planKeepCopy,
   planLibraryRemoval,
   planLibrarySave,
   planLibrarySync,
@@ -207,7 +207,7 @@ const notSaved = (failure: Cause.Cause<unknown>): LibraryChangeResult => ({
 /** Makes copies on machines left out of a narrower scope private there. */
 async function releaseCopies(
   { kind, name }: Pick<LibraryRow, "kind" | "name">,
-  { leftOut, updatedAt }: ReturnType<typeof planLibrarySave>,
+  { leftOut, updatedAt }: Pick<ReturnType<typeof planLibrarySave>, "leftOut" | "updatedAt">,
 ): Promise<ReadonlyArray<LibraryCopyFailure>> {
   const released = await Promise.all(
     leftOut.map(async ({ environmentId }) => {
@@ -290,17 +290,26 @@ export async function keepLibraryVersion(
 /** Replaces a skill's separate folders on one machine with the version whose digest is `digest`. */
 export async function keepSkillCopy(
   row: LibraryRow,
-  { environmentId, entry }: LibraryRow["copies"][number],
+  copy: LibraryRow["copies"][number],
   item: LibraryItem,
   digest: string,
 ): Promise<LibraryChangeResult> {
+  const { environmentId, entry } = copy;
+  const plan = planKeepCopy(await readLibraries(), row, copy, digest, Date.now());
+  if (plan.changed) return notSaved(changedElsewhere(row.name));
+  const { scope, updatedAt } = plan;
   const kept = await putLibraryItem(environmentId, {
     item,
-    ...keepCopyRecord(row, entry, digest),
+    scope,
+    ...(updatedAt === undefined ? {} : { updatedAt }),
     expectedDigest: entry.digest,
   });
-  await refreshLibraries([environmentId]);
-  return { failure: kept._tag === "Failure" ? kept.cause : null, copyFailures: [] };
+  const copyFailures =
+    kept._tag === "Success" && updatedAt !== undefined
+      ? await releaseCopies(row, { leftOut: plan.leftOut, updatedAt })
+      : [];
+  await refreshLibraries([environmentId, ...plan.leftOut.map((left) => left.environmentId)]);
+  return { failure: kept._tag === "Failure" ? kept.cause : null, copyFailures };
 }
 
 /**

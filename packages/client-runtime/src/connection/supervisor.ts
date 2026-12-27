@@ -1262,6 +1262,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const isForegroundProbe = (next: ConnectedLeaseSignal) =>
     next._tag === "Wakeup" && next.reason === "application-active";
 
+  const isUploading = (lease: ConnectedLease) => lease.session.isUploading ?? Effect.succeed(false);
+
   // Ends "silent" when the host answers a fresh request while the socket
   // delivers nothing, as when iOS kills a suspended socket without a close
   // event, and "alive" once the socket delivers a frame. A slow or
@@ -1281,9 +1283,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // Frames that queued while the app was suspended have drained by now, so
     // a later frame shows the path still works.
     const framesBefore = yield* lease.session.inboundFrames;
-    const socketSilent = lease.session.inboundFrames.pipe(
-      Effect.map((frames) => frames === framesBefore),
-    );
+    const socketSilent = Effect.gen(function* () {
+      return (yield* lease.session.inboundFrames) === framesBefore && !(yield* isUploading(lease));
+    });
     // The session only counts frames, so a host check slower than the probe
     // deadline would otherwise hide a frame until after the socket is replaced.
     const frameArrives = Effect.sleep(FRAME_CHECK_EVERY).pipe(
@@ -1349,7 +1351,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (awaitingAtFrames === frames) {
           return { _tag: "RequestUnanswered" } as const;
         }
-        awaitingAtFrames = (yield* lease.session.awaitingReply) ? frames : undefined;
+        awaitingAtFrames =
+          (yield* lease.session.awaitingReply) && !(yield* isUploading(lease)) ? frames : undefined;
       }
     });
     for (;;) {
@@ -1441,7 +1444,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (probeEvent._tag === "ReplacementDue") {
           replacementDue = undefined;
           // A better route connected meanwhile and takes over instead.
-          if (replacement !== undefined) continue;
+          if (replacement !== undefined || (yield* isUploading(lease))) continue;
           yield* Ref.set(replacementSynchronizedRoutes, 0);
           replacement = yield* connectReplacement(lease).pipe(Effect.forkIn(supervisorScope));
           continue;
@@ -1474,6 +1477,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           return true;
         }
         if (probeEvent._tag === "TimedOut") {
+          if (yield* isUploading(lease)) {
+            deadline = (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(probeTimeout);
+            continue;
+          }
           if (toleratesMiss) {
             toleratesMiss = false;
             yield* Fiber.interrupt(probe);

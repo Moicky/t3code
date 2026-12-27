@@ -525,21 +525,41 @@ export function comparableCopies(row: LibraryRow, writable: ReadonlySet<Environm
 export const differingCopies = (entry: LibraryEntry) =>
   "copies" in entry && entry.problem !== undefined ? (entry.copies ?? []) : [];
 
-/** A machine with a newer version than the one those separate folders started from. */
-export const newerElsewhere = ({ copies, version }: LibraryRow, { sync }: LibraryEntry) =>
-  isSharedRecord(sync) && version !== null && version.updatedAt > sync.updatedAt
-    ? copies.find(({ entry }) => entry.digest === version.digest && entry.problem === undefined)
-    : undefined;
+/** The scope of the version a machine shares with others, or null for a copy of its own. */
+const sharedScope = ({ scope, version }: LibraryRow, { environmentId, entry }: Copy) =>
+  version !== null &&
+  scope !== null &&
+  entry.sync?.scope.kind !== "machine" &&
+  libraryScopeIncludes(scope, environmentId)
+    ? scope
+    : null;
+
+/** A machine with the shared version, which those separate folders may be replaced by as well. */
+export const sharedElsewhere = (row: LibraryRow, copy: Copy) =>
+  sharedScope(row, copy) === null
+    ? undefined
+    : row.copies.find(
+        ({ entry }) => entry.digest === row.version?.digest && entry.problem === undefined,
+      );
 
 /** How to save the version that replaces those folders. The one already shared is no new edit. */
-export const keepCopyRecord = (
-  { scope, version }: Pick<LibraryRow, "scope" | "version">,
-  { sync }: LibraryEntry,
+export function planKeepCopy(
+  environments: ReadonlyArray<LibraryEnvironment>,
+  row: LibraryRow,
+  copy: Copy,
   digest: string,
-) =>
-  isSharedRecord(sync) && scope !== null && version?.digest === digest
-    ? { scope, updatedAt: version.updatedAt }
-    : { scope: sync?.scope ?? { kind: "machine" as const } };
+  now: number,
+): Omit<ReturnType<typeof planLibrarySave>, "updatedAt"> & { readonly updatedAt?: string } {
+  const scope = sharedScope(row, copy);
+  if (scope === null) return { changed: false, scope: { kind: "machine" }, leftOut: [] };
+  const { kind, name, version } = row;
+  const plan = planLibrarySave(
+    environments,
+    { kind, name, row, origin: copy.environmentId, scope },
+    now,
+  );
+  return version?.digest === digest ? { ...plan, updatedAt: version.updatedAt, leftOut: [] } : plan;
+}
 
 /** How to remove an item from the machines this client may change. */
 export function planLibraryRemoval(

@@ -68,7 +68,7 @@ import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
-const MIN_UPLOAD_PROGRESS_BYTES = 16 * 1024;
+const LARGE_UPLOAD_BYTES = 16 * 1024;
 const DEFAULT_PING_INTERVAL = Duration.seconds(5);
 const MAX_PING_REPLY_GRACE_NANOS = Duration.toNanosUnsafe("5 seconds");
 const MIN_COALESCED_PING_IDLE_NANOS = Duration.toNanosUnsafe("1 second");
@@ -314,6 +314,11 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   /** Frames received so far, or seen going out: proof the socket is alive that needs no reply. */
   readonly inboundFrames: Effect.Effect<number>;
+  /**
+   * Whether a large message is still being sent. A probe waits behind it, so only the session, which
+   * closes itself once the upload stops, can tell whether the socket is alive.
+   */
+  readonly isUploading?: Effect.Effect<boolean>;
   /** Whether a request went out after the last frame came in. */
   readonly awaitingReply: Effect.Effect<boolean>;
   /** Wakes the supervisor on the first request after a frame, including one already sent. */
@@ -593,8 +598,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     // proof the socket is alive. A ping or small request leaves even a dead one.
     const signsOfLife = () => {
       const left = openSocket?.bufferedAmount ?? 0;
-      if (unsentBytes - left >= MIN_UPLOAD_PROGRESS_BYTES) inboundFrames += 1;
-      unsentBytes = left;
+      const progressed = unsentBytes - left >= LARGE_UPLOAD_BYTES;
+      if (progressed) inboundFrames += 1;
+      if (progressed || left > unsentBytes) unsentBytes = left;
       return inboundFrames;
     };
     const awaitingReply = yield* Latch.make();
@@ -1145,6 +1151,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ready: initialConfig.pipe(Effect.asVoid),
       probe,
       inboundFrames: Effect.sync(signsOfLife),
+      isUploading: Effect.sync(() => (openSocket?.bufferedAmount ?? 0) >= LARGE_UPLOAD_BYTES),
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,
       // The config stream also fails on disconnect, and only it can report a decode failure.
