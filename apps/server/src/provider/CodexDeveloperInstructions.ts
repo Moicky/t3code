@@ -45,7 +45,7 @@ export interface CodexRuntimeInfo {
 
 /** A thread's agent as context entries, split at the byte cap with keys that keep their order. */
 export function buildCodexAgentContext(
-  agent: Pick<LibraryAgent, "name" | "prompt">,
+  agent: Pick<LibraryAgent, "name" | "prompt"> | null,
 ): Record<string, V2AdditionalContextEntry> {
   const parts: Array<string> = [];
   let part = "";

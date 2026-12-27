@@ -1666,11 +1666,13 @@ export const layer: Layer.Layer<
       }
       const agentName = projection.thread.agentName;
       const resolvedAgent =
-        agentName === undefined
+        agentName == null
           ? undefined
-          : yield* resolveAgent({ driverKind: providerThread.driver, name: agentName }).pipe(
-              Effect.result,
-            );
+          : yield* resolveAgent({
+              driverKind: providerThread.driver,
+              instanceId: providerThread.providerInstanceId,
+              name: agentName,
+            }).pipe(Effect.result);
       if (resolvedAgent?._tag === "Failure") {
         yield* settleStartFailure({
           signal: "thread-agent-unavailable",
@@ -1681,9 +1683,9 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy =
-        resolvedAgent === undefined
+        agentName === undefined
           ? resolvedPolicy.success
-          : { ...resolvedPolicy.success, agent: resolvedAgent.success };
+          : { ...resolvedPolicy.success, agent: resolvedAgent?.success ?? null };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

@@ -1,4 +1,4 @@
-import type { LibraryRow } from "@t3tools/client-runtime/agent-library-sync";
+import { comparableCopies, type LibraryRow } from "@t3tools/client-runtime/agent-library-sync";
 import { libraryItemText } from "@t3tools/client-runtime/agent-library-form";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import type {
@@ -13,11 +13,12 @@ import { Trash2Icon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
 import {
-  conflictingCopies,
   getLibraryItem,
   keepLibraryVersion,
+  openLibraryItem,
   removeLibraryItem,
   type AgentLibraryView,
+  type LibraryCopyFailure,
 } from "../../state/agentLibrary";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { Badge } from "../ui/badge";
@@ -70,6 +71,33 @@ function useShowFailure() {
       description: formatEnvironmentQueryError(cause, m),
     });
 }
+
+/** Says which machines still have their old copy after the item itself was saved. */
+export function useShowCopyFailures(library: AgentLibraryView) {
+  const gt = useGT();
+  const m = useMessages();
+  return (failures: ReadonlyArray<LibraryCopyFailure>) => {
+    if (failures.length === 0) return;
+    toastManager.add({
+      type: "warning",
+      title: gt`Saved, but not every copy could be changed`,
+      description: failures
+        .map(
+          ({ environmentId, cause }) =>
+            `${labelIn(library, environmentId)}: ${formatEnvironmentQueryError(cause, m)}`,
+        )
+        .join("\n"),
+    });
+  };
+}
+
+/** On its own machine only, whether it was made there or taken off the others. */
+const onOneMachine = (scope: LibrarySyncScope | null) =>
+  scope === null ||
+  scope.kind === "machine" ||
+  (scope.kind === "selected" && scope.environmentIds.length === 1);
+
+const REASONS_TO_FIX_FIRST: ReadonlySet<string> = new Set(["missing-skill", "problem", "in-use"]);
 
 /** The frame both pages share: the list, or why there is none. */
 export function LibraryPage({
@@ -139,7 +167,7 @@ function useRowState(row: LibraryRow, library: AgentLibraryView) {
   const gt = useGT();
   const list = useListText();
   const conflict = row.conflicts[0];
-  const details = row.conflicts.flatMap(({ reason, skill, environmentId }) => {
+  const details = row.conflicts.flatMap(({ reason, skill, agents, environmentId }) => {
     const machine = labelIn(library, environmentId);
     switch (reason) {
       case "missing-skill":
@@ -150,6 +178,14 @@ function useRowState(row: LibraryRow, library: AgentLibraryView) {
         return [gt`${{ machine }} already has a different item with this name.`];
       case "removed":
         return [gt`Removed on another machine, but changed on ${{ machine }}.`];
+      case "differs":
+        return [
+          gt`${{ machine }} has the same version with different files. Update T3 Code on all machines, then compare them.`,
+        ];
+      case "in-use":
+        return [
+          gt`Removed on another machine, but still used on ${{ machine }} by ${{ agents: list(agents ?? []) }}.`,
+        ];
       case "edited":
       case "problem":
         return [];
@@ -173,7 +209,7 @@ function useRowState(row: LibraryRow, library: AgentLibraryView) {
   }
 
   const badge =
-    conflict !== undefined && conflict.reason !== "missing-skill" && conflict.reason !== "problem"
+    conflict !== undefined && !REASONS_TO_FIX_FIRST.has(conflict.reason)
       ? ({
           variant: "warning",
           label: gt`Changed on ${{ machine: labelIn(library, conflict.environmentId) }}`,
@@ -182,7 +218,7 @@ function useRowState(row: LibraryRow, library: AgentLibraryView) {
         ? ({ variant: "warning", label: gt`Needs attention` } as const)
         : row.outdated.length > 0
           ? ({ variant: "info", label: gt`Out of date` } as const)
-          : scope === null || scope.kind === "machine"
+          : onOneMachine(scope)
             ? ({
                 variant: "outline",
                 label: row.copies.length > 1 ? gt`Not synced` : gt`This machine only`,
@@ -209,7 +245,7 @@ export function LibraryItemRow({
   readonly harnessText: string;
   readonly removeNote?: string | undefined;
   readonly actions?: ReactNode;
-  readonly onEdit: (item: LibraryGetResult) => void;
+  readonly onEdit: (item: LibraryGetResult, row: LibraryRow) => void;
 }) {
   const gt = useGT();
   const list = useListText();
@@ -224,21 +260,19 @@ export function LibraryItemRow({
   const removable = row.copies.filter(({ environmentId }) => writable.has(environmentId));
   const canReview =
     writable.size > 0 &&
-    row.conflicts.some(({ reason }) => reason !== "missing-skill" && reason !== "problem");
+    row.conflicts.some(({ reason }) => !REASONS_TO_FIX_FIRST.has(reason)) &&
+    comparableCopies(row, writable).length > 0;
 
   const edit = async () => {
     setBusy(true);
-    const result = await getLibraryItem(newest.environmentId, kind, name);
+    const { row: current, result } = await openLibraryItem(row);
     setBusy(false);
     if (result._tag === "Failure") showFailure(result.cause);
-    else onEdit(result.value);
+    else onEdit(result.value, current);
   };
   const review = async () => {
     setBusy(true);
-    const byDigest = Map.groupBy(
-      conflictingCopies(row).filter(({ environmentId }) => writable.has(environmentId)),
-      ({ entry }) => entry.digest,
-    );
+    const byDigest = Map.groupBy(comparableCopies(row, writable), ({ entry }) => entry.digest);
     const loaded = await Promise.all(
       [...byDigest.values()].map(async (copies) => ({
         environmentId: copies[0]!.environmentId,
@@ -321,8 +355,15 @@ export function LibraryItemRow({
             </>
           }
           onRemove={async () => {
-            const failure = await removeLibraryItem(row, writable);
-            if (failure?._tag === "Failure") showFailure(failure.cause);
+            const failure = await removeLibraryItem(row, writable, (users) =>
+              list(
+                users.map(
+                  ({ agents, environmentId }) =>
+                    gt`${{ agents: list(agents) }} on ${{ machine: labelIn(library, environmentId) }}`,
+                ),
+              ),
+            );
+            if (failure !== null) showFailure(failure);
             return failure === null;
           }}
           onClose={() => setRemoving(false)}
@@ -336,7 +377,12 @@ export function LibraryItemRow({
       >
         <DialogPopup className="max-w-5xl">
           {versions === null ? null : (
-            <VersionComparison row={row} versions={versions} onClose={() => setVersions(null)} />
+            <VersionComparison
+              row={row}
+              library={library}
+              versions={versions}
+              onClose={() => setVersions(null)}
+            />
           )}
         </DialogPopup>
       </Dialog>
@@ -351,21 +397,34 @@ interface ItemVersion extends LibraryGetResult {
 
 function VersionComparison({
   row,
+  library,
   versions,
   onClose,
 }: {
   readonly row: LibraryRow;
+  readonly library: AgentLibraryView;
   readonly versions: ReadonlyArray<ItemVersion>;
   readonly onClose: () => void;
 }) {
   const showFailure = useShowFailure();
+  const showCopyFailures = useShowCopyFailures(library);
   const [saving, setSaving] = useState(false);
   const keep = async ({ environmentId, item, digest }: ItemVersion) => {
     setSaving(true);
-    const result = await keepLibraryVersion(row, environmentId, item, digest);
+    const { failure, copyFailures } = await keepLibraryVersion(
+      row,
+      library.writable,
+      environmentId,
+      item,
+      digest,
+    );
     setSaving(false);
-    if (result._tag === "Failure") showFailure(result.cause);
-    else onClose();
+    if (failure !== null) {
+      showFailure(failure);
+      return;
+    }
+    showCopyFailures(copyFailures);
+    onClose();
   };
   return (
     <>
@@ -414,7 +473,7 @@ export function initialSyncChoice(library: AgentLibraryView, row: LibraryRow | n
   if (row !== null) {
     const { scope, newest } = row;
     return {
-      kind: scope?.kind ?? "machine",
+      kind: scope === null || onOneMachine(scope) ? "machine" : scope.kind,
       origin: newest.environmentId,
       environmentIds: [
         ...new Set([
@@ -547,7 +606,12 @@ export function SyncPicker({
   );
 }
 
-/** A labelled field with what is wrong with it, or a hint. */
+interface FieldControlProps {
+  readonly id: string;
+  readonly "aria-describedby": string | undefined;
+}
+
+/** A labelled field with what is wrong with it, or a hint. `children` puts the props on its input. */
 export function LibraryField({
   label,
   hint,
@@ -557,20 +621,26 @@ export function LibraryField({
   readonly label: ReactNode;
   readonly hint?: ReactNode;
   readonly problem?: string | null | undefined;
-  readonly children: ReactNode;
+  readonly children: (control: FieldControlProps) => ReactNode;
 }) {
+  const id = useId();
+  const noteId = `${id}-note`;
   return (
-    <label className="grid content-start gap-1.5 text-sm">
-      <span className="font-medium">{label}</span>
-      {children}
+    <div className="grid content-start gap-1.5 text-sm">
+      <label htmlFor={id} className="font-medium">
+        {label}
+      </label>
+      {children({ id, "aria-describedby": problem || hint ? noteId : undefined })}
       {problem ? (
-        <span role="alert" className="text-xs text-destructive-foreground">
+        <p id={noteId} role="alert" className="text-xs text-destructive-foreground">
           {problem}
-        </span>
+        </p>
       ) : hint ? (
-        <span className="text-xs text-muted-foreground">{hint}</span>
+        <p id={noteId} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
       ) : null}
-    </label>
+    </div>
   );
 }
 

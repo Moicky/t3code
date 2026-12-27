@@ -662,6 +662,8 @@ it.effect("a read-only client reads threads and is refused every write before it
     });
     expect(configuration.isError).toBe(false);
     expect(configuration.structuredContent).toMatchObject({ runtimeMode: "auto" });
+    const stopAgent = yield* call("t3_thread_configure", { threadId: otherThreadId, agent: null });
+    expect(declaredFailure(stopAgent)).toMatchObject({ code: "capability_denied" });
 
     const pinned = yield* call("t3_thread_organize", {
       action: "pin",

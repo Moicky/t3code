@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  OrchestrationV2AppThread,
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
@@ -183,6 +184,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
 const threadConfiguration = Schema.Struct({
   threadId: ThreadId,
   modelSelection: ModelSelection,
+  agent: OrchestrationV2AppThread.fields.agentName,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
 });
@@ -194,6 +196,9 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+    agent: Schema.optional(Schema.Null).annotate({
+      description: "Null stops running the thread as its user-defined agent.",
+    }),
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],

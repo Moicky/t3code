@@ -12,6 +12,9 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   executeLibrarySync,
+  libraryRows,
+  planLibraryRemoval,
+  planLibrarySave,
   planLibrarySync,
   type LibraryEnvironment,
   type LibrarySyncClient,
@@ -58,7 +61,10 @@ const environment = (
 });
 
 /** Environments that keep what they are sent, as the server does. */
-function fakeServers(initial: ReadonlyArray<LibraryEnvironment>) {
+function fakeServers(
+  initial: ReadonlyArray<LibraryEnvironment>,
+  normalize = (_environmentId: EnvironmentId, digest: string) => digest,
+) {
   const lists = new Map(initial.map(({ environmentId, list }) => [environmentId, list]));
   const log: string[] = [];
   const entryOf = (environmentId: EnvironmentId, kind: "agent" | "skill", name: string) => {
@@ -93,9 +99,11 @@ function fakeServers(initial: ReadonlyArray<LibraryEnvironment>) {
         return Effect.fail("changed");
       }
       log.push(`put ${item.kind} ${entry.name} on ${environmentId}`);
+      const digest = normalize(environmentId, entry.digest);
       store(environmentId, item.kind, entry.name, {
         ...entry,
-        sync: { scope, updatedAt: updatedAt!, digest: entry.digest },
+        digest,
+        sync: { scope, updatedAt: updatedAt!, digest },
       });
       return Effect.void;
     },
@@ -241,4 +249,97 @@ describe("planLibrarySync", () => {
       { environmentId: B, kind: "agent", name: "reviewer", reason: "missing-skill", skill: "lint" },
     ]);
   });
+});
+
+describe("editing a shared item", () => {
+  const PRIVATE: LibrarySyncScope = { kind: "machine" };
+  const ONLY_B: LibrarySyncScope = { kind: "selected", environmentIds: [B] };
+  const lint = { kind: "skill", name: "lint" } as const;
+  const rowOf = (environments: ReadonlyArray<LibraryEnvironment>) =>
+    libraryRows("skill", environments, planLibrarySync(environments))[0]!;
+
+  it.effect("narrows to one machine for good, whoever was away", () =>
+    Effect.gen(function* () {
+      const old = (id: EnvironmentId) =>
+        environment(id, { skills: [skill("lint", "l1", synced(T1, "l1"))] });
+      const before = [old(A), old(B)];
+      const plan = planLibrarySave(
+        before,
+        { ...lint, row: rowOf(before), origin: B, scope: PRIVATE },
+        Date.parse(T2),
+      );
+      expect(plan).toMatchObject({ changed: false, scope: ONLY_B, updatedAt: T2 });
+      expect(plan.leftOut.map(({ environmentId }) => environmentId)).toEqual([A]);
+
+      // A was released a little later than B was saved, and C was away.
+      const released = environment(A, {
+        skills: [skill("lint", "l1", synced("2026-01-03T00:00:00.000Z", "l1", PRIVATE))],
+      });
+      const saved = environment(B, { skills: [skill("lint", "l2", synced(T2, "l2", ONLY_B))] });
+      expect(rowOf([released, saved]).newest).toMatchObject({
+        environmentId: B,
+        entry: { digest: "l2" },
+      });
+      const servers = fakeServers([released, saved, old(C)]);
+      yield* executeLibrarySync(planLibrarySync(servers.environments()).operations, servers.client);
+      expect(servers.log).toEqual(["put skill lint on c"]);
+      const withoutB = servers.environments().filter(({ environmentId }) => environmentId !== B);
+      expect(planLibrarySync([...withoutB, environment(EnvironmentId.make("d"))])).toEqual({
+        operations: [],
+        conflicts: [],
+      });
+    }),
+  );
+
+  it("saves after every known version, and not over one it has not seen", () => {
+    const FUTURE = "2030-01-01T00:00:00.000Z";
+    const seen = [environment(A, { skills: [skill("lint", "l1", synced(FUTURE, "l1"))] })];
+    const row = rowOf(seen);
+    const edit = { ...lint, row, origin: A, scope: ALL };
+    expect(planLibrarySave(seen, edit, Date.parse(T2))).toMatchObject({
+      changed: false,
+      updatedAt: "2030-01-01T00:00:00.001Z",
+    });
+    const removal = planLibraryRemoval(seen, row, new Set([A]), Date.parse(T2));
+    expect(removal.removals[0]!.input.tombstone?.updatedAt).toBe("2030-01-01T00:00:00.001Z");
+
+    const later = "2031-01-01T00:00:00.000Z";
+    const other = environment(B, { skills: [skill("lint", "l2", synced(later, "l2"))] });
+    expect(planLibrarySave([...seen, other], edit, Date.parse(T2)).changed).toBe(true);
+    // The same files on fewer machines: the edit keeps that choice.
+    const chosen: LibrarySyncScope = { kind: "selected", environmentIds: [A, B] };
+    const narrowed = environment(B, { skills: [skill("lint", "l1", synced(later, "l1", chosen))] });
+    expect(planLibrarySave([...seen, narrowed], edit, Date.parse(T2))).toMatchObject({
+      changed: false,
+      scope: chosen,
+    });
+  });
+
+  it("does not remove a skill that an agent still names", () => {
+    const used = environment(B, {
+      agents: [agent("reviewer", "r1", { skills: ["lint"] })],
+      skills: [skill("lint", "l1", { usedBy: ["reviewer"], ...synced(T1, "l1") })],
+    });
+    const plan = planLibrarySync([environment(A, { tombstones: [tombstone("lint", T2)] }), used]);
+    expect(plan.operations).toEqual([]);
+    expect(plan.conflicts).toEqual([
+      { environmentId: B, ...lint, reason: "in-use", agents: ["reviewer"] },
+    ]);
+    expect(planLibraryRemoval([used], rowOf([used]), new Set([B]), 0).users).toEqual([
+      { environmentId: B, agents: ["reviewer"] },
+    ]);
+  });
+
+  it.effect("sends one save once when two servers write it differently", () =>
+    Effect.gen(function* () {
+      const servers = fakeServers(
+        [environment(A, { skills: [skill("lint", "l1", synced(T1, "l1"))] }), environment(B)],
+        (environmentId, digest) => (environmentId === B ? `${digest}-b` : digest),
+      );
+      yield* executeLibrarySync(planLibrarySync(servers.environments()).operations, servers.client);
+      const { operations, conflicts } = planLibrarySync(servers.environments());
+      expect(operations).toEqual([]);
+      expect(conflicts).toMatchObject([{ name: "lint", reason: "differs" }]);
+    }),
+  );
 });

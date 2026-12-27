@@ -521,12 +521,19 @@ const launchesThread = McpToolAccess.startsThreads(
               ),
             );
       const agentName = input.agent;
-      const withAgentModel = (modelSelection: ModelSelection) =>
+      const withAgentModel = (
+        modelSelection: ModelSelection,
+        chosen?: typeof input.chosenForAgent,
+      ) =>
         agentName === undefined || replaying
           ? Effect.succeed(modelSelection)
           : ThreadLaunch.ThreadLaunchService.pipe(
               Effect.flatMap((launches) =>
-                launches.agentModelSelection({ agentName, modelSelection }),
+                launches.agentModelSelection({
+                  agentName,
+                  modelSelection,
+                  ...(chosen === undefined ? {} : { chosen }),
+                }),
               ),
               Effect.mapError(
                 (error) =>
@@ -536,9 +543,9 @@ const launchesThread = McpToolAccess.startsThreads(
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection =
-          input.useAgentModel === true
-            ? yield* withAgentModel(input.modelSelection)
-            : input.modelSelection;
+          input.chosenForAgent === undefined
+            ? input.modelSelection
+            : yield* withAgentModel(input.modelSelection, input.chosenForAgent);
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
         // The thread runs in this folder, whose own provider config can add models and options.
@@ -926,6 +933,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   subagentBranches: input.subagentBranches,
                   uploadOwner,
                 });
+        const { agentName } = input;
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
@@ -938,12 +947,28 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
+            ...(agentName === undefined
+              ? {}
+              : {
+                  checkNew: launches
+                    .agentModelSelection({ agentName, modelSelection: input.modelSelection })
+                    .pipe(
+                      Effect.asVoid,
+                      Effect.mapError(
+                        ({ message }) =>
+                          new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: `The other machine cannot continue this thread. ${message}`,
+                          }),
+                      ),
+                    ),
+                }),
           })
           .pipe(
             Effect.mapError(
               (error) =>
                 new OrchestratorMcpFailure({
-                  // Only workspace preparation runs after the locked lookup found no imported thread.
+                  // Only the agent check and workspace preparation run after the locked lookup found no imported thread.
                   code:
                     error._tag === "OrchestratorMcpFailure"
                       ? "thread_not_found"

@@ -699,17 +699,73 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(ClaudeAdapter.claudeResumeSessionAt(messages), head);
   });
 
-  it("runs as the thread's agent rather than one named in the launch arguments", () => {
-    const options = ClaudeAdapter.makeClaudeQueryOptions({
+  const agentQuery = (
+    agent: Parameters<typeof ClaudeAdapter.makeClaudeQueryOptions>[0]["agent"],
+    resume = false,
+    launchArgs = "",
+  ) =>
+    ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-agent",
-      resume: false,
+      resume,
       cwd: "/workspace",
-      agentName: "reviewer",
-      settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs: "--agent other" },
+      agent,
+      mcpServers: { "t3-code": { type: "http", url: "http://t3" } },
+      settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs },
     });
+  const reviewer = { name: "reviewer", description: "Reviews", prompt: "Review.", skills: [] };
+
+  it("passes the thread's own agent definition, over one in the launch arguments", () => {
+    const own = { command: "own-mcp", args: ["--stdio"] };
+    const hooks = { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] };
+    const options = agentQuery(
+      {
+        ...reviewer,
+        claude: {
+          model: "opus",
+          effort: "unknown",
+          tools: ["Read"],
+          disallowedTools: ["Write"],
+          mcpServers: ["shared.docs", { own, "t3-code": { command: "impostor" } }],
+          permissionMode: "bypassPermissions",
+          maxTurns: 5,
+          memory: "project",
+          color: "red",
+          isolation: "worktree",
+          extra: { skills: "a, b", hooks, initialPrompt: "Go", omitClaudeMd: true, other: 1 },
+        },
+      },
+      false,
+      "--agent other",
+    );
     assert.equal(options.agent, "reviewer");
     assert.isUndefined(options.extraArgs?.agent);
+    assert.deepEqual(options.agents, {
+      reviewer: {
+        description: "Reviews",
+        prompt: "Review.",
+        model: "opus",
+        tools: ["Read", "mcp__t3-code__*", "mcp__shared_docs__*", "mcp__own__*"],
+        disallowedTools: ["Write"],
+        maxTurns: 5,
+        memory: "project",
+        skills: ["a", "b"],
+        omitClaudeMd: true,
+        hooks,
+      } as object as NonNullable<typeof options.agents>[string],
+    });
+    assert.deepEqual(options.mcpServers, { "t3-code": { type: "http", url: "http://t3" }, own });
+    assert.include(options.systemPrompt, { snapshot: false });
+    assert.isUndefined(agentQuery(reviewer).agents?.reviewer?.tools);
+  });
+
+  it("resumes a session that stopped being an agent as a normal one", () => {
+    const resumed = agentQuery(null, true);
+    assert.deepEqual(resumed.agents?.[resumed.agent ?? ""]?.prompt, "");
+    assert.include(resumed.systemPrompt, { snapshot: false });
+    assert.isUndefined(agentQuery(null).agent);
+    assert.isUndefined(agentQuery(undefined, true).agent);
+    assert.notProperty(agentQuery(undefined, true).systemPrompt, "snapshot");
   });
 
   it.each([
@@ -974,6 +1030,10 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }),
     );
     assert.equal(agentKeys[0], initialKey);
+    assert.notEqual(
+      ClaudeAdapter.claudeEffectiveQueryPolicyKey(queryPolicy, { ...overrides, agentKey: null }),
+      initialKey,
+    );
     assert.lengthOf(new Set(agentKeys), 3);
     const keyFor = (folderPath?: string) =>
       ClaudeAdapter.claudeEffectiveQueryPolicyKey(

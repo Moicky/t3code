@@ -637,8 +637,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   /** Local branches from a previous move. The original child threads stay on the source. */
   movedSubagentBranches: Schema.optional(Schema.Array(GitRefName)),
-  /** The agent definition its turns run as. Set at creation; subagents never inherit it. */
-  agentName: Schema.optional(LibraryItemName),
+  /**
+   * The agent definition its turns run as, set at creation; subagents never inherit it. Null once
+   * the thread stopped using it: its session began as that agent, so it must be told otherwise.
+   */
+  agentName: Schema.optional(Schema.NullOr(LibraryItemName)),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
     Schema.Union([
@@ -2876,7 +2879,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
-  agentName: Schema.optional(LibraryItemName),
+  agentName: Schema.optional(Schema.NullOr(LibraryItemName)),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3919,6 +3922,8 @@ export const OrchestrationV2Command = Schema.Union([
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+    /** Stops using the thread's agent. Another cannot be set, since nothing here checks it exists. */
+    agentName: Schema.optional(Schema.Null),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),

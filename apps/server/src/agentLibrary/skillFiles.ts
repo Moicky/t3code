@@ -6,6 +6,19 @@ export const MAX_SKILL_BYTES = 5 * 1024 * 1024;
 
 export const TOO_LARGE = `It has more than ${MAX_SKILL_FILES} files or ${MAX_SKILL_BYTES / 1024 / 1024} MiB.`;
 
+/** Folders T3 Code keeps for a moment while it changes files. */
+export const LEFTOVER_PREFIX = ".t3-library-";
+
+/** Written by the OS, by running a skill or by a save that was cut off, so no part of the skill. */
+export const isIgnoredSkillFile = (file: string) =>
+  file
+    .split("/")
+    .some(
+      (part) =>
+        /^(?:\.DS_Store|Thumbs\.db|desktop\.ini|__pycache__|\._.*)$/i.test(part) ||
+        part.startsWith(LEFTOVER_PREFIX),
+    );
+
 /** A path that stays in the skill's folder and exists on every platform. */
 export const isSkillFilePath = (file: string) =>
   file.length <= 512 &&
@@ -19,8 +32,9 @@ export const badPath = (file: string) =>
 
 /** The files in a stable order with one spelling of their contents, or why they cannot be used. */
 export function normalizeSkillFiles(
-  files: ReadonlyArray<LibrarySkillFile>,
+  given: ReadonlyArray<LibrarySkillFile>,
 ): { readonly files: ReadonlyArray<LibrarySkillFile> } | { readonly problem: string } {
+  const files = given.filter((file) => !isIgnoredSkillFile(file.path));
   const seen = new Set<string>();
   let bytes = 0;
   const result: Array<LibrarySkillFile> = [];

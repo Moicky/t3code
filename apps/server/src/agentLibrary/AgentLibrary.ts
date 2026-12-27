@@ -35,12 +35,14 @@ import {
 import type {
   ProviderInstanceConfig,
   ProviderInstanceConfigMap,
+  ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import {
   ClaudeSettings,
   CodexSettings,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -55,28 +57,30 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import {
-  antigravityUserSkillDirectories,
-  resolveAntigravityUserHome,
-} from "../provider/Drivers/AntigravitySkills.ts";
+import { resolveAntigravityUserHome } from "../provider/Drivers/AntigravitySkills.ts";
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { isProcessAlive } from "../serverRuntimeState.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   type AgentFile,
+  canonicalJson,
   normalizeAgent,
   parseAgentFile,
   parseFrontmatter,
   promptWithSkills,
   renderAgentFile,
+  renderSkillPaths,
   skillNameOfPath,
   startsWithSkillBlock,
 } from "./agentFiles.ts";
 import {
-  isSkillFilePath,
   badPath,
+  isIgnoredSkillFile,
+  isSkillFilePath,
+  LEFTOVER_PREFIX,
   MAX_SKILL_BYTES,
   MAX_SKILL_FILES,
   normalizeSkillFiles,
@@ -99,11 +103,12 @@ export class AgentLibrary extends Context.Service<
     ) => Effect.Effect<LibraryPutResult, AgentLibraryError>;
     readonly checkUpdates: Effect.Effect<LibraryCheckUpdatesResult, AgentLibraryError>;
     /**
-     * The agent as a thread on `driverKind` runs it: `prompt` includes the block naming its
-     * skills' files. Fails `not-found` when that harness has no such agent.
+     * The agent as a thread on that provider instance runs it: `prompt` includes the block naming
+     * its skills' files. Fails `not-found` when the instance's own config folder has no such agent.
      */
     readonly resolveForThread: (input: {
       readonly driverKind: string;
+      readonly instanceId: ProviderInstanceId;
       readonly name: string;
     }) => Effect.Effect<LibraryAgent, AgentLibraryError>;
   }
@@ -117,8 +122,14 @@ const HARNESS_OF_DRIVER = new Map<string, LibraryHarness>([
   ["antigravity", "antigravity"],
 ]);
 
-/** Written by the OS or by running a skill, so they are no part of it. */
-const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", "__pycache__"]);
+/**
+ * What a change moved aside, and must come back if the change was cut off. Named by process, since
+ * two servers can share these folders and one must not take back what the other is changing.
+ */
+const ASIDE_PREFIX = `${LEFTOVER_PREFIX}${process.pid}-`;
+/** Unfinished or finished with, so safe to delete whenever its process is gone. */
+const SCRAP_PREFIX = `${LEFTOVER_PREFIX}tmp-${process.pid}-`;
+const LEFTOVER = /^\.t3-library-(tmp-)?(?:(\d+)-)?/;
 const MAX_AGENT_DEPTH = 6;
 
 const isLibraryError = Schema.is(AgentLibraryError);
@@ -165,17 +176,6 @@ const failure = (
 const orIo = (message: string) => (cause: unknown) =>
   isLibraryError(cause) ? cause : failure("io", message, cause);
 
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (typeof value !== "object" || value === null) return JSON.stringify(value) ?? "null";
-  const record = value as Record<string, unknown>;
-  return `{${Object.keys(record)
-    .filter((key) => record[key] !== undefined)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-    .join(",")}}`;
-}
-
 /** Indented as `npx skills` writes it. */
 const printJson = (value: Schema.Json) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -202,6 +202,11 @@ interface Folders {
   readonly store: string;
   readonly skills: Record<LibraryHarness, ReadonlyArray<string>>;
   readonly agents: Record<LibraryHarness, ReadonlyArray<string>>;
+  /** Each provider instance's own agents folder, disabled instances included. */
+  readonly instanceAgents: ReadonlyMap<
+    string,
+    { readonly harness: LibraryHarness; readonly folder: string }
+  >;
   readonly lock: string;
 }
 
@@ -209,6 +214,8 @@ interface AgentFileOnDisk {
   readonly harness: LibraryHarness;
   readonly root: string;
   readonly path: string;
+  /** Whether it is reached through a link that leaves `root`, so it is someone else's file. */
+  readonly foreign: boolean;
   readonly file: AgentFile;
 }
 
@@ -234,6 +241,17 @@ interface SkillOnDisk {
   readonly problem?: string;
 }
 
+interface SkillFiles {
+  readonly files: ReadonlyArray<LibrarySkillFile>;
+  /** Files that are links, with the file in the skill each leads to. */
+  readonly links: ReadonlyMap<string, string>;
+  readonly emptyFolders: ReadonlyArray<string>;
+}
+
+interface PlacedFile extends LibrarySkillFile {
+  readonly linkTo?: string | undefined;
+}
+
 /** File changes that are undone together when a later one fails. */
 interface Changes {
   readonly write: (file: string, contents: string) => Effect.Effect<void, AgentLibraryError>;
@@ -242,7 +260,14 @@ interface Changes {
   /** Puts a whole folder in place at once, over the one that was there. */
   readonly placeFolder: (
     target: string,
-    files: ReadonlyArray<LibrarySkillFile>,
+    files: ReadonlyArray<PlacedFile>,
+    emptyFolders: ReadonlyArray<string>,
+  ) => Effect.Effect<void, AgentLibraryError>;
+  /** Changes a folder that is not ours file by file, so the folder itself stays. */
+  readonly editFolder: (
+    folder: string,
+    before: SkillFiles,
+    files: ReadonlyArray<PlacedFile>,
   ) => Effect.Effect<void, AgentLibraryError>;
   readonly link: (target: string, at: string) => Effect.Effect<void, AgentLibraryError>;
 }
@@ -300,14 +325,14 @@ const make = Effect.gen(function* () {
     );
 
   const findFolders = Effect.fn("AgentLibrary.findFolders")(function* () {
-    const instances = Object.values(
+    const instances = Object.entries(
       yield* settings.getSettings.pipe(
         Effect.map((current): ProviderInstanceConfigMap =>
           deriveProviderInstanceConfigMap(current),
         ),
         Effect.mapError(orIo("Could not read the settings that name the providers' folders.")),
       ),
-    ).filter(resolveProviderInstanceEnabled);
+    );
     // An instance's own environment can move its home, as it does when T3 starts the agent.
     const variable = (instance: ProviderInstanceConfig, name: string) => {
       const value = instance.environment?.findLast((entry) => entry.name === name)?.value;
@@ -318,19 +343,21 @@ const make = Effect.gen(function* () {
         )?.trim() ?? ""
       );
     };
-    const claudeHomes: Array<string> = [];
-    const codexHomes: Array<string> = [];
-    for (const instance of instances) {
-      if (instance.driver === "claudeAgent") {
+    const geminiConfig = (env: NodeJS.ProcessEnv) =>
+      path.join(resolveAntigravityUserHome(platform, env, home), ".gemini", "config");
+    const homes: Record<LibraryHarness, Array<string>> = { claude: [], codex: [], antigravity: [] };
+    const instanceHomes: Array<readonly [string, LibraryHarness, string]> = [];
+    for (const [instanceId, instance] of instances) {
+      const harness = HARNESS_OF_DRIVER.get(instance.driver);
+      if (harness === undefined) continue;
+      let folder: string;
+      if (harness === "claude") {
         const config = decodeClaudeSettings(instance.config ?? {});
         if (Option.isNone(config)) continue;
-        claudeHomes.push(
-          yield* resolveClaudeHomePath(config.value, {
-            CLAUDE_CONFIG_DIR: variable(instance, "CLAUDE_CONFIG_DIR"),
-          }).pipe(Effect.provideContext(services)),
-        );
-      }
-      if (instance.driver === "codex") {
+        folder = yield* resolveClaudeHomePath(config.value, {
+          CLAUDE_CONFIG_DIR: variable(instance, "CLAUDE_CONFIG_DIR"),
+        }).pipe(Effect.provideContext(services));
+      } else if (harness === "codex") {
         const config = decodeCodexSettings(instance.config ?? {});
         if (Option.isNone(config)) continue;
         const codexHome = variable(instance, "CODEX_HOME");
@@ -342,32 +369,48 @@ const make = Effect.gen(function* () {
             ? { ...config.value, homePath: codexHome }
             : config.value,
         ).pipe(Effect.provideContext(services));
-        codexHomes.push(layout.sharedHomePath);
+        folder = layout.sharedHomePath;
+      } else {
+        const merged = yield* mergeProviderInstanceEnvironment(
+          instance.environment,
+          environment,
+        ).pipe(Effect.provideContext(services));
+        folder = geminiConfig(merged);
       }
+      instanceHomes.push([instanceId, harness, folder]);
+      if (resolveProviderInstanceEnabled(instance)) homes[harness].push(folder);
     }
     // With no instance enabled, the harness still has its usual folder.
-    if (claudeHomes.length === 0) claudeHomes.push(path.join(home, ".claude"));
-    if (codexHomes.length === 0) codexHomes.push(path.join(home, ".codex"));
-    const gemini = path.join(resolveAntigravityUserHome(platform, environment, home), ".gemini");
+    if (homes.claude.length === 0) homes.claude.push(path.join(home, ".claude"));
+    if (homes.codex.length === 0) homes.codex.push(path.join(home, ".codex"));
+    if (homes.antigravity.length === 0) homes.antigravity.push(geminiConfig(environment));
     const real = (folders: ReadonlyArray<string>) =>
       Effect.map(Effect.forEach(folders, realFolder), (found) => [...new Set(found)]);
-    const inHomes = (homes: ReadonlyArray<string>, name: string) =>
-      real(homes.map((folder) => path.join(folder, name)));
+    const inHomes = (harness: LibraryHarness, name: string) =>
+      real(homes[harness].map((folder) => path.join(folder, name)));
     const agentsHome = path.join(home, ".agents");
     const xdgState = environment.XDG_STATE_HOME?.trim();
     return {
       shared: yield* realFolder(path.join(agentsHome, "skills")),
       store: yield* realFolder(path.join(agentsHome, "skills-store")),
       skills: {
-        claude: yield* inHomes(claudeHomes, "skills"),
-        codex: yield* inHomes(codexHomes, "skills"),
-        antigravity: yield* real([antigravityUserSkillDirectories(path, gemini)[0]]),
+        claude: yield* inHomes("claude", "skills"),
+        codex: yield* inHomes("codex", "skills"),
+        antigravity: yield* inHomes("antigravity", "skills"),
       },
       agents: {
-        claude: yield* inHomes(claudeHomes, "agents"),
-        codex: yield* inHomes(codexHomes, "agents"),
-        antigravity: yield* real([path.join(gemini, "config", "agents")]),
+        claude: yield* inHomes("claude", "agents"),
+        codex: yield* inHomes("codex", "agents"),
+        antigravity: yield* inHomes("antigravity", "agents"),
       },
+      instanceAgents: new Map(
+        yield* Effect.forEach(instanceHomes, ([instanceId, harness, folder]) =>
+          Effect.map(
+            realFolder(path.join(folder, "agents")),
+            (agents) => [instanceId, { harness, folder: agents }] as const,
+          ),
+        ),
+      ),
       lock: xdgState
         ? path.join(xdgState, "skills", ".skill-lock.json")
         : path.join(agentsHome, ".skill-lock.json"),
@@ -418,11 +461,15 @@ const make = Effect.gen(function* () {
     const sharedPart = ({ file }: AgentFileOnDisk) =>
       canonicalJson([file.description, file.prompt, file.skillPaths.map(skillNameOfPath)]);
     const broken = files.find(({ file }) => file.problem !== undefined);
+    const foreign = files.find((file) => file.foreign);
     const problem = (() => {
       if (!isItemName(name)) {
         return "Its name is not made of lowercase letters, digits, dashes and underscores.";
       }
       if (broken !== undefined) return `${shown(broken)}: ${broken.file.problem}`;
+      if (foreign !== undefined) {
+        return `${shown(foreign)} is a link to a file outside ${tilde(foreign.root)}, so T3 Code leaves it alone.`;
+      }
       for (const first of firsts) {
         for (const other of files) {
           if (other === first || other.harness !== first.harness) continue;
@@ -465,9 +512,11 @@ const make = Effect.gen(function* () {
           if (Option.isNone(text)) continue;
           const file = parseAgentFile(harness, text.value, candidate.fallback, yaml);
           if (file === undefined) continue;
+          const real = yield* realFolder(candidate.path);
+          const foreign = !real.startsWith(`${root}${path.sep}`);
           byName.set(file.name, [
             ...(byName.get(file.name) ?? []),
-            { harness, root, path: candidate.path, file },
+            { harness, root, path: candidate.path, foreign, file },
           ]);
         }
       }
@@ -532,6 +581,8 @@ const make = Effect.gen(function* () {
   /** Every file of the skill, or why it cannot be carried whole. */
   const readSkillFiles = Effect.fn("AgentLibrary.readSkillFiles")(function* (folder: string) {
     const files: Array<LibrarySkillFile> = [];
+    const links = new Map<string, string>();
+    const emptyFolders: Array<string> = [];
     let bytes = 0;
     // Untraced: one span per skill is enough, not one per folder in it.
     const walk = Effect.fnUntraced(function* (
@@ -541,8 +592,9 @@ const make = Effect.gen(function* () {
       const entries = yield* fs
         .readDirectory(directory)
         .pipe(Effect.mapError(orIo(`Could not read ${tilde(directory)}.`)));
+      if (entries.length === 0 && prefix !== "") emptyFolders.push(prefix.slice(0, -1));
       for (const name of entries.sort()) {
-        if (IGNORED_NAMES.has(name)) continue;
+        if (isIgnoredSkillFile(name)) continue;
         if (name === ".git") return "It is a Git checkout, which T3 Code leaves alone.";
         const file = path.join(directory, name);
         const relative = `${prefix}${name}`;
@@ -561,6 +613,7 @@ const make = Effect.gen(function* () {
           }
           // A linked folder could contain itself.
           if (info.value.type === "Directory") return `${relative} is a link to a folder.`;
+          links.set(relative, path.relative(folder, target).split(path.sep).join("/"));
         }
         if (info.value.type === "Directory") {
           const problem = yield* walk(file, `${relative}/`);
@@ -582,7 +635,9 @@ const make = Effect.gen(function* () {
       return undefined;
     });
     const problem = yield* walk(folder, "");
-    return problem === undefined ? normalizeSkillFiles(files) : { problem };
+    if (problem !== undefined) return { problem };
+    const checked = normalizeSkillFiles(files);
+    return "problem" in checked ? checked : { files: checked.files, links, emptyFolders };
   });
 
   const readSkill = Effect.fn("AgentLibrary.readSkill")(function* (located: SkillOnDisk) {
@@ -717,14 +772,17 @@ const make = Effect.gen(function* () {
     const removeQuietly = (target: string) =>
       fs.remove(target, { recursive: true, force: true }).pipe(Effect.ignore({ log: true }));
     // A sibling, so each rename stays on one volume; a dot folder, so no harness loads it.
-    const siblingFolder = Effect.fn("AgentLibrary.siblingFolder")(function* (target: string) {
+    const siblingFolder = Effect.fn("AgentLibrary.siblingFolder")(function* (
+      target: string,
+      prefix: string,
+    ) {
       const parent = path.dirname(target);
       yield* fs.makeDirectory(parent, { recursive: true });
-      return yield* fs.makeTempDirectory({ directory: parent, prefix: ".t3-library-" });
+      return yield* fs.makeTempDirectory({ directory: parent, prefix });
     });
     const remove: Changes["remove"] = Effect.fn("AgentLibrary.remove")(
       function* (target) {
-        const folder = yield* siblingFolder(target);
+        const folder = yield* siblingFolder(target, ASIDE_PREFIX);
         const kept = path.join(folder, path.basename(target));
         yield* fs.rename(target, kept).pipe(Effect.tapError(() => removeQuietly(folder)));
         aside.push(folder);
@@ -732,6 +790,22 @@ const make = Effect.gen(function* () {
       },
       (effect, target) => Effect.mapError(effect, orIo(`Could not remove ${tilde(target)}.`)),
     );
+    // Renamed first, so a deletion that is cut off never leaves half a folder to bring back.
+    const discard = (folder: string) => {
+      const scrap = path.join(
+        path.dirname(folder),
+        path.basename(folder).replace(ASIDE_PREFIX, SCRAP_PREFIX),
+      );
+      return fs.rename(folder, scrap).pipe(
+        Effect.andThen(removeQuietly(scrap)),
+        Effect.catch(() => removeQuietly(folder)),
+      );
+    };
+    const fill = Effect.fnUntraced(function* (destination: string, file: PlacedFile) {
+      yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+      yield* fs.writeFile(destination, Buffer.from(file.contentBase64, "base64"));
+      if (file.executable === true && platform !== "win32") yield* fs.chmod(destination, 0o755);
+    });
     const changes: Changes = {
       remove,
       write: Effect.fn("AgentLibrary.write")(
@@ -747,17 +821,24 @@ const make = Effect.gen(function* () {
         (effect, file) => Effect.mapError(effect, orIo(`Could not write ${tilde(file)}.`)),
       ),
       placeFolder: Effect.fn("AgentLibrary.placeFolder")(
-        function* (target, files) {
-          const folder = yield* siblingFolder(target);
+        function* (target, files, emptyFolders) {
+          const folder = yield* siblingFolder(target, SCRAP_PREFIX);
           const next = path.join(folder, path.basename(target));
           yield* Effect.gen(function* () {
             for (const file of files) {
               const destination = path.join(next, ...file.path.split("/"));
-              yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
-              yield* fs.writeFile(destination, Buffer.from(file.contentBase64, "base64"));
-              if (file.executable === true && platform !== "win32") {
-                yield* fs.chmod(destination, 0o755);
+              // Windows needs elevation to link a file, so there it becomes a copy.
+              if (file.linkTo === undefined || platform === "win32") {
+                yield* fill(destination, file);
+                continue;
               }
+              yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+              const to = path.join(next, ...file.linkTo.split("/"));
+              yield* fs.symlink(path.relative(path.dirname(destination), to), destination);
+            }
+            for (const empty of emptyFolders) {
+              const taken = files.some((file) => `${empty}/`.startsWith(`${file.path}/`));
+              if (!taken) yield* fs.makeDirectory(path.join(next, empty), { recursive: true });
             }
             if (Option.isSome(yield* lstat(target))) yield* remove(target);
             yield* fs.rename(next, target);
@@ -765,6 +846,56 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.ensuring(removeQuietly(folder)));
         },
         (effect, target) => Effect.mapError(effect, orIo(`Could not write ${tilde(target)}.`)),
+      ),
+      editFolder: Effect.fn("AgentLibrary.editFolder")(
+        function* (folder, before, files) {
+          const at = (file: string) => path.join(folder, ...file.split("/"));
+          const wanted = new Set(files.map((file) => file.path));
+          const old = new Map(before.files.map((file) => [file.path, file]));
+          for (const file of before.files) {
+            if (!wanted.has(file.path)) yield* remove(at(file.path));
+          }
+          for (const file of files) {
+            const was = old.get(file.path);
+            const linked = before.links.has(file.path);
+            if (linked && file.linkTo !== undefined) continue;
+            const executable = file.executable === true;
+            if (
+              !linked &&
+              was?.contentBase64 === file.contentBase64 &&
+              (was.executable === true) === executable
+            ) {
+              continue;
+            }
+            const destination = at(file.path);
+            if (linked) yield* remove(destination);
+            const mode =
+              was === undefined || linked || platform === "win32"
+                ? undefined
+                : (yield* fs.stat(destination)).mode & 0o777;
+            const scrap = yield* siblingFolder(destination, SCRAP_PREFIX);
+            yield* Effect.gen(function* () {
+              const next = path.join(scrap, "next");
+              yield* fill(next, file);
+              if (mode !== undefined) {
+                yield* fs.chmod(next, executable ? mode | 0o111 : mode & ~0o111);
+              }
+              yield* fs.rename(next, destination);
+            }).pipe(Effect.ensuring(removeQuietly(scrap)));
+            onFailure(
+              was === undefined || linked
+                ? fs.remove(destination)
+                : fs
+                    .writeFile(destination, Buffer.from(was.contentBase64, "base64"))
+                    .pipe(
+                      Effect.andThen(
+                        mode === undefined ? Effect.void : fs.chmod(destination, mode),
+                      ),
+                    ),
+            );
+          }
+        },
+        (effect, folder) => Effect.mapError(effect, orIo(`Could not write ${tilde(folder)}.`)),
       ),
       link: Effect.fn("AgentLibrary.link")(
         function* (target, at) {
@@ -779,10 +910,73 @@ const make = Effect.gen(function* () {
       ),
     };
     return yield* body(changes).pipe(
-      Effect.tap(() => Effect.forEach(aside, removeQuietly, { discard: true })),
+      Effect.tap(() => Effect.forEach(aside, discard, { discard: true })),
       Effect.tapCause(() => Effect.all(undo.toReversed(), { discard: true })),
       Effect.uninterruptible,
     );
+  });
+
+  /** Finishes what a server that stopped halfway through a change left in these folders. */
+  const recover = Effect.fn("AgentLibrary.recover")(function* (folders: Folders) {
+    const listed = (folder: string, recursive: boolean) =>
+      fs.readDirectory(folder, { recursive }).pipe(
+        Effect.map((entries) => entries.map((entry) => path.join(folder, entry))),
+        Effect.orElseSucceed((): Array<string> => []),
+      );
+    const bringBack = Effect.fnUntraced(function* (leftover: string, isSkill: boolean) {
+      const [, scrap, pid] = LEFTOVER.exec(path.basename(leftover)) ?? [];
+      // Changes hold the lock, so a leftover of this process is never one still in use.
+      if (pid !== undefined && Number(pid) !== process.pid && isProcessAlive(Number(pid))) return;
+      if (scrap === undefined) {
+        for (const kept of yield* fs.readDirectory(leftover)) {
+          const target = path.join(path.dirname(leftover), kept);
+          if (Option.isNone(yield* lstat(target))) {
+            yield* fs.rename(path.join(leftover, kept), target);
+          } else if (isSkill && !(yield* fs.exists(path.join(target, "SKILL.md")))) {
+            return;
+          }
+        }
+      }
+      yield* fs.remove(leftover, { recursive: true });
+    });
+    for (const [roots, isSkill] of [
+      [skillRoots(folders), true],
+      [HARNESSES.flatMap((harness) => folders.agents[harness]), false],
+    ] as const) {
+      for (const root of roots) {
+        for (const file of yield* listed(root, !isSkill)) {
+          if (!path.basename(file).startsWith(LEFTOVER_PREFIX)) continue;
+          yield* bringBack(file, isSkill).pipe(Effect.ignore({ log: true }));
+        }
+      }
+    }
+  });
+
+  /** Whether a folder the harness reads has no file for the agent yet. */
+  const lacksAgentFile = (
+    folders: Folders,
+    agent: LibraryAgent,
+    files: ReadonlyArray<AgentFileOnDisk>,
+  ) =>
+    HARNESSES.some(
+      (harness) =>
+        agent[harness] !== undefined &&
+        folders.agents[harness].some((root) => !files.some((file) => file.root === root)),
+    );
+
+  /** An Antigravity agent may have a folder to itself, which goes with it when nothing else is in it. */
+  const removeAgentFile = Effect.fn("AgentLibrary.removeAgentFile")(function* (
+    changes: Changes,
+    file: AgentFileOnDisk,
+  ) {
+    const folder = path.dirname(file.path);
+    const nested = file.harness === "antigravity" && folder !== file.root;
+    const alone =
+      nested &&
+      (yield* fs
+        .readDirectory(folder)
+        .pipe(Effect.mapError(orIo(`Could not read ${tilde(folder)}.`)))).length === 1;
+    yield* changes.remove(alone ? folder : file.path);
   });
 
   const writeAgent = Effect.fn("AgentLibrary.writeAgent")(function* (
@@ -809,33 +1003,35 @@ const make = Effect.gen(function* () {
         skillPaths,
         options: options as AgentFile["options"],
       };
-      const text = yield* Effect.try({
-        try: () => renderAgentFile(harness, file, yaml),
-        catch: (cause) =>
-          failure("invalid", `The ${HARNESS_LABELS[harness]} settings cannot be written.`, cause),
-      });
-      const back = parseAgentFile(harness, text, agent.name, yaml);
-      if (back === undefined || canonicalJson(back) !== canonicalJson(file)) {
-        return yield* failure(
-          "invalid",
-          `The ${HARNESS_LABELS[harness]} settings hold a value its file cannot keep.`,
-        );
-      }
+      const own = current?.files.filter((candidate) => candidate.harness === harness) ?? [];
       for (const root of folders.agents[harness]) {
-        const existing = current?.files.find(
-          (candidate) => candidate.harness === harness && candidate.root === root,
-        );
+        const existing = own.find((candidate) => candidate.root === root);
         const target =
           existing?.path ??
           path.join(root, `${agent.name}${harness === "codex" ? ".toml" : ".md"}`);
         if (existing === undefined && Option.isSome(yield* lstat(target))) {
           return yield* failure("invalid", `${tilde(target)} already holds something else.`);
         }
-        yield* changes.write(target, text);
+        // A new home gets a copy of another home's file, comments included.
+        const base = existing ?? own[0];
+        const previous = base && Option.getOrUndefined(yield* readText(base.path));
+        const text = yield* Effect.try({
+          try: () => renderAgentFile(harness, file, yaml, previous),
+          catch: (cause) =>
+            failure("invalid", `The ${HARNESS_LABELS[harness]} settings cannot be written.`, cause),
+        });
+        const back = parseAgentFile(harness, text, agent.name, yaml);
+        if (back === undefined || canonicalJson(back) !== canonicalJson(file)) {
+          return yield* failure(
+            "invalid",
+            `The ${HARNESS_LABELS[harness]} settings hold a value its file cannot keep.`,
+          );
+        }
+        if (existing === undefined || text !== previous) yield* changes.write(target, text);
       }
     }
     for (const file of current?.files ?? []) {
-      if (agent[file.harness] === undefined) yield* changes.remove(file.path);
+      if (agent[file.harness] === undefined) yield* removeAgentFile(changes, file);
     }
   });
 
@@ -847,7 +1043,7 @@ const make = Effect.gen(function* () {
     skillPath: string,
   ) {
     for (const agent of (yield* readAgents(folders)).values()) {
-      for (const { harness, path: file, file: parsed } of agent.files) {
+      for (const { harness, path: file, foreign, file: parsed } of agent.files) {
         const skillPaths = parsed.skillPaths.map((current) =>
           skillNameOfPath(current) === name ? skillPath : current,
         );
@@ -857,7 +1053,19 @@ const make = Effect.gen(function* () {
         ) {
           continue;
         }
-        yield* changes.write(file, renderAgentFile(harness, { ...parsed, skillPaths }, yaml));
+        if (foreign) {
+          for (const used of parsed.skillPaths) {
+            if (skillNameOfPath(used) !== name || Option.isSome(yield* lstat(used))) continue;
+            return yield* failure(
+              "invalid",
+              `${tilde(file)} reads ${name} from ${tilde(used)} and is not T3 Code's to change, so the skill has to stay there.`,
+            );
+          }
+          continue;
+        }
+        const text = yield* readText(file);
+        if (Option.isNone(text)) continue;
+        yield* changes.write(file, renderSkillPaths(harness, parsed, skillPaths, yaml, text.value));
       }
     }
   });
@@ -890,6 +1098,10 @@ const make = Effect.gen(function* () {
         .flatMap((harness) => folders.skills[harness].map((root) => path.join(root, name)))
         .filter((place) => place !== target),
     );
+    // Without any link the library would lose sight of a folder that is not in one of its own.
+    if (current?.owned === false && links.size === 0 && !codexSeesShared) {
+      links.add(path.join(folders.store, name));
+    }
     if (moved) {
       // Two harnesses can read one folder, through a link the user made between them.
       const seen = harnessesSeeing(folders, new Set([target, ...links]), name);
@@ -901,30 +1113,45 @@ const make = Effect.gen(function* () {
       }
     }
     for (const place of [target, ...links]) {
+      if (place === current?.folder || current?.places.has(place) === true) continue;
       const info = yield* lstat(place);
-      if (
-        Option.isSome(info) &&
-        info.value.type !== "SymbolicLink" &&
-        !current?.places.has(place)
-      ) {
+      if (Option.isNone(info)) continue;
+      // Of the links that lead to no skill, only one of ours whose folder is gone may be replaced.
+      const leadsTo =
+        info.value.type === "SymbolicLink"
+          ? path.resolve(
+              path.dirname(place),
+              yield* fs
+                .readLink(place)
+                .pipe(Effect.mapError(orIo(`Could not read ${tilde(place)}.`))),
+            )
+          : undefined;
+      if (leadsTo !== sharedPlace && leadsTo !== path.join(folders.store, name)) {
         return yield* failure("invalid", `${tilde(place)} already holds something else.`);
       }
     }
     // A copy from Windows cannot say which files are executable, so those that were stay so.
-    const executable = new Set<string>();
-    if (current !== undefined) {
-      const before = yield* readSkillFiles(current.folder);
-      for (const file of "files" in before ? before.files : []) {
-        if (file.executable === true) executable.add(file.path);
-      }
-    }
-    yield* changes.placeFolder(
-      target,
-      skill.files.map((file) => ({
+    const read = current && (yield* readSkillFiles(current.folder));
+    const before: SkillFiles =
+      read !== undefined && "files" in read
+        ? read
+        : { files: [], links: new Map(), emptyFolders: [] };
+    const executable = new Set(
+      before.files.flatMap((file) => (file.executable === true ? [file.path] : [])),
+    );
+    const contents = new Map(skill.files.map((file) => [file.path, file.contentBase64]));
+    const files = skill.files.map((file): PlacedFile => {
+      const linkTo = before.links.get(file.path);
+      return {
         ...file,
         executable: file.executable ?? executable.has(file.path),
-      })),
-    );
+        // Unless the edit made the two differ.
+        linkTo:
+          linkTo !== undefined && contents.get(linkTo) === file.contentBase64 ? linkTo : undefined,
+      };
+    });
+    if (current?.owned === false) yield* changes.editFolder(target, before, files);
+    else yield* changes.placeFolder(target, files, before.emptyFolders);
     for (const place of links) {
       if (Option.isSome(yield* lstat(place))) {
         const leadsTo = yield* fs.realPath(place).pipe(Effect.option);
@@ -939,7 +1166,10 @@ const make = Effect.gen(function* () {
         if (place !== target && !links.has(place)) yield* changes.remove(place);
       }
     }
-    const namedFolder = path.basename(target) === name ? target : (current?.namedFolder ?? target);
+    const namedFolder =
+      path.basename(target) === name
+        ? target
+        : ((moved ? [...links][0] : current?.namedFolder) ?? target);
     yield* rewriteSkillPaths(changes, folders, name, path.join(namedFolder, "SKILL.md"));
   });
 
@@ -1023,10 +1253,17 @@ const make = Effect.gen(function* () {
     ) {
       return yield* failure("changed", `${name} was removed after this edit.`);
     }
+    const known = sync.items[key];
+    if (
+      known !== undefined &&
+      input.updatedAt !== undefined &&
+      Date.parse(input.updatedAt) < Date.parse(known.updatedAt)
+    ) {
+      return yield* failure("changed", `This machine has a newer edit of ${name}.`);
+    }
     const record: LibrarySyncRecord = {
       scope: input.scope,
-      updatedAt:
-        input.updatedAt ?? (yield* stampAfter(tombstone?.updatedAt, sync.items[key]?.updatedAt)),
+      updatedAt: input.updatedAt ?? (yield* stampAfter(tombstone?.updatedAt, known?.updatedAt)),
       digest,
     };
     const { [key]: _cleared, ...tombstones } = sync.tombstones;
@@ -1034,7 +1271,9 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (changes) {
         if (item.kind === "agent") {
           const existing = current?.kind === "agent" ? current.agent : undefined;
-          if (!identical) yield* writeAgent(changes, folders, existing, item.agent);
+          if (!identical || lacksAgentFile(folders, item.agent, existing?.files ?? [])) {
+            yield* writeAgent(changes, folders, existing, item.agent);
+          }
         } else {
           const existing = current?.kind === "skill" ? current.skill : undefined;
           if (!identical) yield* writeSkill(changes, folders, existing, item.skill);
@@ -1060,6 +1299,9 @@ const make = Effect.gen(function* () {
     if (input.tombstone && (input.tombstone.kind !== kind || input.tombstone.name !== name)) {
       return yield* failure("invalid", "The removal names another item.");
     }
+    if (input.tombstone && Number.isNaN(Date.parse(input.tombstone.updatedAt))) {
+      return yield* failure("invalid", "The time of the removal is not valid.");
+    }
     const folders = yield* findFolders();
     const current = yield* readItem(folders, kind, name);
     // A copied removal is done when the item is already gone, but is still remembered.
@@ -1070,7 +1312,7 @@ const make = Effect.gen(function* () {
     if (current !== undefined && current.digest !== input.expectedDigest) {
       return yield* failure("changed", `${name} changed on this machine since you opened it.`);
     }
-    if (kind === "skill" && input.tombstone === undefined) {
+    if (kind === "skill" && current !== undefined) {
       const users = [...(yield* readAgents(folders)).values()].filter((agent) =>
         agent.agent.skills.includes(name),
       );
@@ -1084,6 +1326,13 @@ const make = Effect.gen(function* () {
     const sync = yield* readSync();
     const key = itemKey(kind, name);
     const { [key]: record, ...items } = sync.items;
+    if (
+      record !== undefined &&
+      input.tombstone !== undefined &&
+      Date.parse(input.tombstone.updatedAt) < Date.parse(record.updatedAt)
+    ) {
+      return yield* failure("changed", `${name} was edited on this machine after that removal.`);
+    }
     const scope: LibrarySyncScope | undefined = record?.scope;
     const tombstone =
       input.tombstone ??
@@ -1093,12 +1342,7 @@ const make = Effect.gen(function* () {
     yield* withChanges(
       Effect.fnUntraced(function* (changes) {
         if (current?.kind === "agent") {
-          for (const file of current.agent.files) {
-            // An Antigravity agent folder holds only its agent.
-            const nested = file.harness === "antigravity" && path.dirname(file.path) !== file.root;
-            const alone = nested && (yield* names(path.dirname(file.path))).length === 1;
-            yield* changes.remove(alone ? path.dirname(file.path) : file.path);
-          }
+          for (const file of current.agent.files) yield* removeAgentFile(changes, file);
         }
         if (current?.kind === "skill") {
           for (const place of current.skill.places) yield* changes.remove(place);
@@ -1119,6 +1363,7 @@ const make = Effect.gen(function* () {
 
   const list = Effect.gen(function* () {
     const folders = yield* findFolders();
+    yield* recover(folders);
     const sync = yield* readSync();
     const agents = [...(yield* readAgents(folders)).values()];
     const skills = [...(yield* locateSkills(folders)).values()];
@@ -1203,6 +1448,7 @@ const make = Effect.gen(function* () {
 
   const resolveForThread = Effect.fn("AgentLibrary.resolveForThread")(function* (input: {
     readonly driverKind: string;
+    readonly instanceId: ProviderInstanceId;
     readonly name: string;
   }) {
     const harness = HARNESS_OF_DRIVER.get(input.driverKind);
@@ -1214,16 +1460,22 @@ const make = Effect.gen(function* () {
     }
     const label = HARNESS_LABELS[harness];
     const folders = yield* findFolders();
-    const found = (yield* readAgents(folders)).get(input.name);
-    // What this harness's own file says, even when another harness's differs.
-    const own = found?.files.find((file) => file.harness === harness);
-    if (found === undefined || own === undefined) {
+    const own = folders.instanceAgents.get(input.instanceId);
+    const found =
+      own?.harness === harness
+        ? (yield* readAgents({
+            ...folders,
+            agents: { claude: [], codex: [], antigravity: [], [harness]: [own.folder] },
+          })).get(input.name)
+        : undefined;
+    const lead = found?.files[0];
+    if (found === undefined || lead === undefined) {
       return yield* failure("not-found", `${label} has no agent named ${input.name} here.`);
     }
-    if (own.file.problem !== undefined) {
-      return yield* failure("invalid", `${tilde(own.path)}: ${own.file.problem}`);
+    if (lead.file.problem !== undefined) {
+      return yield* failure("invalid", `${tilde(lead.path)}: ${lead.file.problem}`);
     }
-    const names = own.file.skillPaths.map(skillNameOfPath);
+    const names = lead.file.skillPaths.map(skillNameOfPath);
     const skills =
       names.length === 0 ? new Map<string, SkillOnDisk>() : yield* locateSkills(folders);
     const missing = names.filter((name) => !skills.has(name));
@@ -1235,10 +1487,10 @@ const make = Effect.gen(function* () {
     }
     const agent = {
       ...found.agent,
-      description: own.file.description,
+      description: lead.file.description,
       skills: names,
       prompt: promptWithSkills(
-        own.file.prompt,
+        lead.file.prompt,
         [...skills.values()].length === 0
           ? []
           : names.map((name) => path.join(skills.get(name)!.namedFolder, "SKILL.md")),
@@ -1306,6 +1558,9 @@ const make = Effect.gen(function* () {
       failures: checked.flatMap(({ failures }) => failures),
     } satisfies LibraryCheckUpdatesResult;
   }).pipe(Effect.withSpan("AgentLibrary.checkUpdates"));
+
+  // The harnesses read these folders themselves, so a skill must not wait for the library to open.
+  yield* findFolders().pipe(Effect.flatMap(recover), Effect.ignore({ log: true }));
 
   return AgentLibrary.of({
     list,

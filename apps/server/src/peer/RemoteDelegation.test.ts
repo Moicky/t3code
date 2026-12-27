@@ -28,6 +28,7 @@ import type {
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { LibraryAgent } from "@t3tools/contracts/agentLibrary";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -80,6 +81,7 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import * as ThreadAgent from "../orchestration-v2/ThreadAgent.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -743,8 +745,10 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
-        agentModelSelection: ({ modelSelection: chosen }) =>
-          Effect.succeed({ ...chosen, model: "claude-opus-4-8" }),
+        agentModelSelection: ({ modelSelection: requested, chosen }) =>
+          Effect.succeed(
+            ThreadAgent.agentModelSelection(boxClaude, boxReviewer, requested, chosen),
+          ),
         launch: (input) =>
           Ref.get(thread.runless).pipe(
             Effect.flatMap((runless) =>
@@ -874,10 +878,33 @@ const boxClaude: ServerProvider = {
   checkedAt: "2026-09-13T00:00:00.000Z",
   models: [
     { slug: "claude-sonnet-4-6", name: "Claude Sonnet", isCustom: false, capabilities: null },
-    { slug: "claude-opus-4-8", name: "Claude Opus", isCustom: false, capabilities: null },
+    ...["claude-opus-4-8", "claude-opus-4-7"].map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            role: "reasoning" as const,
+            label: "Effort",
+            type: "select" as const,
+            options: ["low", "high"].map((id) => ({ id, label: id })),
+          },
+        ],
+      },
+    })),
   ],
   slashCommands: [],
   skills: [],
+};
+
+const boxReviewer: LibraryAgent = {
+  name: "reviewer",
+  description: "Reviews",
+  prompt: "Review.",
+  skills: [],
+  claude: { model: "claude-opus-4-8", effort: "high" },
 };
 
 const adapter = {
@@ -1539,25 +1566,37 @@ it.effect("a task naming another driver there runs on it with the options saved 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task runs there as an agent, on that agent's model unless one is named", () =>
+it.effect("a task runs there as an agent, on its model and effort where none is named", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a, b } = yield* setupDelegation();
-      for (const model of [undefined, "claude-sonnet-4-6"]) {
+      const high = [{ id: "effort", value: "high" }];
+      const low = [{ id: "effort", value: "low" }];
+      for (const { target, expected } of [
+        { target: {}, expected: { model: "claude-opus-4-8", options: high } },
+        {
+          target: { model: "claude-opus-4-7" },
+          expected: { model: "claude-opus-4-7", options: high },
+        },
+        {
+          target: { options: { effort: "low" } },
+          expected: { model: "claude-opus-4-8", options: low },
+        },
+      ]) {
         const result = yield* a.call("delegate_task", {
           task: "Review the change.",
           agent: "reviewer",
           target: {
             environmentId: box.environmentId,
             driverKind: "claudeAgent",
-            ...(model === undefined ? {} : { model }),
+            ...target,
           },
-          clientRequestId: `agent-${model}`,
+          clientRequestId: `agent-${JSON.stringify(target)}`,
         });
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
         expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
           agentName: "reviewer",
-          modelSelection: { instanceId: "claude-box", model: model ?? "claude-opus-4-8" },
+          modelSelection: { instanceId: "claude-box", ...expected },
         });
       }
 

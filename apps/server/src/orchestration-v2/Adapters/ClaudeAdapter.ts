@@ -12,6 +12,7 @@ import {
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
+import { CLAUDE_NO_AGENT, claudeThreadAgent } from "../claudeThreadAgent.ts";
 import {
   commandDescription,
   dynamicToolTitle,
@@ -3090,8 +3091,8 @@ export function makeClaudeQueryOptions(input: {
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
    */
   readonly claudeInChrome?: boolean;
-  /** The agent definition the thread runs as; it wins over `--agent` in the launch arguments. */
-  readonly agentName?: string;
+  /** The agent the thread runs as, over `--agent` in the launch arguments. Null: it once did. */
+  readonly agent?: ProviderAdapter.ProviderAdapterRuntimePolicy["agent"];
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -3122,7 +3123,21 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
-  if (input.agentName !== undefined) delete extraArgs.agent;
+  if (input.agent) delete extraArgs.agent;
+  const threadAgent = input.agent ? claudeThreadAgent(input.agent) : undefined;
+  // ThreadAgent.resolve refuses these before a turn gets here.
+  if (typeof threadAgent === "string") throw new Error(threadAgent);
+  // Inline, because by name a repository's own agent of that name would win.
+  const sessionAgent =
+    input.agent && threadAgent
+      ? { name: input.agent.name, definition: threadAgent.definition }
+      : input.agent === null && input.resume && extraArgs.agent === undefined
+        ? CLAUDE_NO_AGENT
+        : undefined;
+  const mcpServers =
+    threadAgent === undefined || Object.keys(threadAgent.mcpServers).length === 0
+      ? input.mcpServers
+      : { ...input.mcpServers, ...threadAgent.mcpServers };
   const pluginDirectories =
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
@@ -3192,7 +3207,9 @@ export function makeClaudeQueryOptions(input: {
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
-    ...(input.agentName === undefined ? {} : { agent: input.agentName }),
+    ...(sessionAgent === undefined
+      ? {}
+      : { agent: sessionAgent.name, agents: { [sessionAgent.name]: sessionAgent.definition } }),
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
@@ -3239,10 +3256,12 @@ export function makeClaudeQueryOptions(input: {
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
-    ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(mcpServers === undefined ? {} : { mcpServers }),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
+      // A resumed session otherwise keeps the prompt of the agent as it was when it began.
+      ...(input.agent === undefined ? {} : { snapshot: false }),
       append: [
         buildRuntimeInstructions({
           harness: "Claude Code",
@@ -16794,7 +16813,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               turnInput.runtimePolicy,
             ),
             // An edited definition waits for background work; another agent does not.
-            ...(agent === undefined ? {} : { agentKey: agent.name }),
+            ...(agent === undefined ? {} : { agentKey: agent?.name ?? null }),
           });
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -17071,7 +17090,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             modelCatalog: catalog,
             nativeThreadId,
             title: turnInput.appThread.title,
-            ...(agent === undefined ? {} : { agentName: agent.name }),
+            ...(agent === undefined ? {} : { agent }),
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,

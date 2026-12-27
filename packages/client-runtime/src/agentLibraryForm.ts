@@ -8,7 +8,9 @@ import {
   type LibrarySkill,
   type LibrarySkillFile,
 } from "@t3tools/contracts/agentLibrary";
+import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Base64 from "effect/encoding/Base64";
+import * as Hash from "effect/Hash";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
@@ -62,8 +64,8 @@ export function agentDraft(agent: LibraryAgent | null): AgentDraft {
       enabled: agent === null || claude !== undefined,
       model: claude?.model ?? "",
       effort: claude?.effort ?? "",
-      tools: claude?.tools?.join(", ") ?? "",
-      disallowedTools: claude?.disallowedTools?.join(", ") ?? "",
+      tools: toolsText(claude?.tools),
+      disallowedTools: toolsText(claude?.disallowedTools),
       mcpServers: claude?.mcpServers ? JSON.stringify(claude.mcpServers, null, 2) : "",
       permissionMode: claude?.permissionMode ?? "",
       maxTurns: claude?.maxTurns?.toString() ?? "",
@@ -80,21 +82,33 @@ export function agentDraft(agent: LibraryAgent | null): AgentDraft {
     antigravity: {
       enabled: antigravity !== undefined,
       model: antigravity?.model ?? "",
-      tools: antigravity?.tools?.join(", ") ?? "",
+      tools: toolsText(antigravity?.tools),
       commandExecutionPolicy: antigravity?.commandExecutionPolicy ?? "",
     },
   };
 }
 
 /** Commas inside parentheses belong to a rule, as in `Bash(git add:*, git commit:*)`. */
-const splitTools = (text: string) =>
-  text
-    .split(/[,\n](?![^(]*\))/)
-    .map((tool) => tool.trim())
-    .filter(Boolean);
+function splitTools(text: string) {
+  const tools = [""];
+  let depth = 0;
+  for (const character of text) {
+    if (depth === 0 && (character === "," || character === "\n")) {
+      tools.push("");
+      continue;
+    }
+    if (character === "(") depth += 1;
+    else if (character === ")") depth = Math.max(0, depth - 1);
+    tools[tools.length - 1] += character;
+  }
+  return tools.map((tool) => tool.trim()).filter(Boolean);
+}
+
+const toolsText = (tools: ReadonlyArray<string> | undefined) => tools?.join(", ") ?? "";
 
 /** An empty list means "no tools", unlike a missing one, so clearing nothing keeps it. */
 const toolsField = (text: string, saved: ReadonlyArray<string> | undefined) => {
+  if (saved !== undefined && text === toolsText(saved)) return saved;
   const tools = splitTools(text);
   return tools.length > 0 || saved?.length === 0 ? tools : undefined;
 };
@@ -190,31 +204,56 @@ export function agentFromDraft(draft: AgentDraft, saved: LibraryAgent | null): L
 
 const SKILL_FILE = "SKILL.md";
 
-/** The text of a skill's SKILL.md, or "" when it has none or it is not text. */
-export function skillText(files: ReadonlyArray<LibrarySkillFile>): string {
+/** A file's text, or null when it is not UTF-8 text. */
+function fileText({ contentBase64 }: LibrarySkillFile): string | null {
+  const bytes = Result.getOrNull(Base64.decode(contentBase64));
+  if (bytes === null || bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** The text of a skill's SKILL.md, "" when it has none, or null when it is not UTF-8 text. */
+export function skillText(files: ReadonlyArray<LibrarySkillFile>): string | null {
   const file = files.find(({ path }) => path === SKILL_FILE);
-  return file === undefined
-    ? ""
-    : Result.getOrElse(Base64.decodeString(file.contentBase64), () => "");
+  return file === undefined ? "" : fileText(file);
 }
 
 export const otherSkillFiles = (files: ReadonlyArray<LibrarySkillFile>) =>
   files.filter(({ path }) => path !== SKILL_FILE);
 
+/** Keeps the file's Windows line endings, which a text field drops. */
 export function withSkillText(
   files: ReadonlyArray<LibrarySkillFile>,
   text: string,
 ): LibrarySkill["files"] {
   const file = files.find(({ path }) => path === SKILL_FILE);
+  const ending = file && fileText(file)?.includes("\r\n") ? "\r\n" : "\n";
+  const content = text.replace(/\r?\n/g, ending);
   return [
-    { ...file, path: SKILL_FILE, contentBase64: Base64.encode(text) },
+    { ...file, path: SKILL_FILE, contentBase64: Base64.encode(content) },
     ...otherSkillFiles(files),
   ];
 }
 
+const decodeHeader = Schema.decodeUnknownResult(
+  fromYaml(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
 /** The name and whether there is a description, from the header SKILL.md starts with. */
 export function skillHeader(text: string): { name: string; hasDescription: boolean } {
   const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? "";
+  const fields = Result.getOrNull(decodeHeader(header));
+  if (fields !== null) {
+    const { name, description } = fields;
+    return {
+      name: typeof name === "string" ? name : "",
+      hasDescription: typeof description === "string" && description.trim() !== "",
+    };
+  }
+  // Harnesses also read headers that are not valid YAML, such as a description with a colon.
   const name = /^name:[ \t]*(.*?)[ \t]*$/m.exec(header)?.[1] ?? "";
   return {
     name: name.replace(/^(["'])(.*)\1$/, "$2"),
@@ -222,18 +261,27 @@ export function skillHeader(text: string): { name: string; hasDescription: boole
   };
 }
 
-/** Everything a person compares between two versions of an item, as one text. */
+/**
+ * Everything a person compares between two versions of an item, as one text. A file that is not
+ * text shows a hash of its contents, so two of the same size still look different.
+ */
 export function libraryItemText(item: LibraryItem): string {
   if (item.kind === "agent") {
     const { name: _name, prompt, ...fields } = item.agent;
     return `${JSON.stringify(fields, null, 2)}\n\n${prompt}`;
   }
   const { files, harnesses } = item.skill;
-  const others = otherSkillFiles(files).map(
-    ({ path, contentBase64 }) => `${path} (${base64ByteLength(contentBase64)} B)`,
-  );
-  return `${JSON.stringify({ harnesses, files: others }, null, 2)}\n\n${skillText(files)}`;
+  return [
+    JSON.stringify({ harnesses }, null, 2),
+    ...files.map((file) => {
+      const { path, contentBase64 } = file;
+      const text = fileText(file);
+      return `── ${path} ──\n${text ?? `${base64ByteLength(contentBase64)} B, ${contentHash(contentBase64)}`}`;
+    }),
+  ].join("\n\n");
 }
+
+const contentHash = (content: string) => (Hash.string(content) >>> 0).toString(16).padStart(8, "0");
 
 export const base64ByteLength = (base64: string) =>
   Math.floor((base64.replace(/=+$/, "").length * 3) / 4);

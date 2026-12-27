@@ -190,10 +190,12 @@ const fromRemote = (cause: OrchestratorMcpFailure) =>
       ? "Update T3 Code on the other machine before moving a No project thread."
       : refusesArgument(cause, "subagentBranches")
         ? "Update T3 Code on the other machine before moving a thread with subagent branches."
-        : // A lost transport's message ends in retry advice for an agent; a user reads this one.
-          isPeerTransportFailure(cause)
-          ? cause.diagnosis
-          : cause.message,
+        : refusesArgument(cause, "agentName")
+          ? "Update T3 Code on the other machine before moving a thread that runs as an agent."
+          : // A lost transport's message ends in retry advice for an agent; a user reads this one.
+            isPeerTransportFailure(cause)
+            ? cause.diagnosis
+            : cause.message,
     cause,
   });
 
@@ -864,7 +866,7 @@ const make = Effect.gen(function* () {
         ...(scratch === undefined ? { projectId } : {}),
         title: thread.title,
         modelSelection: thread.modelSelection,
-        ...(thread.agentName === undefined ? {} : { agentName: thread.agentName }),
+        ...(thread.agentName == null ? {} : { agentName: thread.agentName }),
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
         messages: yield* conversation(threadId, subagentReports(subagents, extras)),

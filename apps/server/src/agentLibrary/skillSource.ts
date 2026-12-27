@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { parseFrontmatter, type Yaml } from "./agentFiles.ts";
 import {
+  isIgnoredSkillFile,
   isSkillFilePath,
   MAX_SKILL_BYTES,
   MAX_SKILL_FILES,
@@ -79,6 +80,12 @@ const inFolder = (folder: string) => (file: { readonly path: string }) =>
   folder === "" || file.path.startsWith(`${folder}/`);
 const relativeTo = (folder: string, file: string) =>
   folder === "" ? file : file.slice(folder.length + 1);
+
+/** The files a skill in this folder would have. */
+const filesIn = (snapshot: Snapshot, folder: string) =>
+  snapshot.files.filter(
+    (file) => inFolder(folder)(file) && !isIgnoredSkillFile(relativeTo(folder, file.path)),
+  );
 
 /** The repository path a link leads to, or undefined when it leaves the repository. */
 function linkTarget(link: string, target: string): string | undefined {
@@ -303,7 +310,7 @@ export const makeSkillSource = Effect.fn("makeSkillSource")(function* (yaml: Yam
     const candidates = folders
       // A SKILL.md inside another skill is that skill's material.
       .filter((folder) => !folders.some((other) => other !== "" && folder.startsWith(`${other}/`)))
-      .map((folder) => ({ folder, files: snapshot.files.filter(inFolder(folder)) }))
+      .map((folder) => ({ folder, files: filesIn(snapshot, folder) }))
       .filter(({ files }) => files.length <= MAX_SKILL_FILES);
     const sizes = yield* snapshot.sizes(
       candidates.flatMap(({ files }) =>
@@ -366,7 +373,7 @@ export const makeSkillSource = Effect.fn("makeSkillSource")(function* (yaml: Yam
     if (treeHash === undefined || (source.treeHash !== undefined && source.treeHash !== treeHash)) {
       return yield* refuse("The skill's folder is not what was inspected. Look at it again.");
     }
-    const entries = snapshot.files.filter(inFolder(source.path));
+    const entries = filesIn(snapshot, source.path);
     if (entries.length > MAX_SKILL_FILES) return yield* refuse(TOO_LARGE);
     if (entries.some((entry) => entry.mode === "160000")) {
       return yield* refuse("The skill contains a Git submodule, which T3 Code does not install.");

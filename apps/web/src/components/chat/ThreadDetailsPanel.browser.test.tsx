@@ -2,7 +2,11 @@ import "~/index.css";
 
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
+  type AuthSessionState,
+} from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
@@ -26,6 +30,9 @@ const state = vi.hoisted(() => ({
   configLoaded: true,
   configAtom: null as unknown,
   hasServerThread: true,
+  agentName: undefined as string | undefined,
+  canOperate: false,
+  metadataUpdates: [] as unknown[],
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
@@ -85,6 +92,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           runtime: null,
           pullRequests: state.pullRequests,
           issues: state.issues,
+          source: { agentName: state.agentName },
         };
   return {
     ...(await importOriginal()),
@@ -150,8 +158,29 @@ vi.mock(import("~/state/session"), async (importOriginal) => {
       ...actual.environmentSession,
       sessionStateAtom: (() => session) as never,
     },
-    useEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
-    readEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
+    useEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope ||
+      (state.canOperate && scope === AuthOrchestrationOperateScope),
+    readEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope ||
+      (state.canOperate && scope === AuthOrchestrationOperateScope),
+  };
+});
+vi.mock(import("~/state/threads"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    threadEnvironment: {
+      ...actual.threadEnvironment,
+      updateMetadata: {
+        ...actual.threadEnvironment.updateMetadata,
+        run: (_registry: unknown, target: { input: unknown }) =>
+          Effect.sync(() => {
+            state.metadataUpdates.push(target.input);
+            return { sequence: 1 };
+          }),
+      } as never,
+    },
   };
 });
 // Neither folder is a repository by default, which is what the server reports for both.
@@ -460,6 +489,28 @@ it("updates the draft base branch instead of checking out a previous worktree wh
     worktreePath: null,
     envMode: "worktree",
   });
+});
+
+it("shows the thread's agent, and lets only an operator stop using it", async () => {
+  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo" });
+  state.agentName = "reviewer";
+  try {
+    const stop = page.getByRole("button", { name: "Stop using this agent" });
+    {
+      await using _screen = await render(<Panel fixture={fixture} />);
+      await expect.element(page.getByText("Runs as reviewer")).toBeVisible();
+      await expect.element(stop).not.toBeInTheDocument();
+    }
+    state.canOperate = true;
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await stop.click();
+    await expect
+      .poll(() => state.metadataUpdates)
+      .toEqual([{ threadId: "thread", agentName: null }]);
+  } finally {
+    state.agentName = undefined;
+    state.canOperate = false;
+  }
 });
 
 it("names the Changes row's line counts in words for screen readers", async () => {

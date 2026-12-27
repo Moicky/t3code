@@ -51,7 +51,37 @@ describe("agent form", () => {
   });
 });
 
+describe("tool lists", () => {
+  it("splits at top-level commas only, and keeps a saved list that was not changed", () => {
+    const tools = ["Read, Write", "Bash(foo(x), bar(y))"];
+    const saved = { ...agent, claude: { tools } };
+    const draft = agentDraft(saved);
+    expect(agentFromDraft(draft, saved).claude?.tools).toEqual(tools);
+    const edited = { ...draft, claude: { ...draft.claude, tools: "Bash(foo(x), bar(y)), Edit" } };
+    expect(agentFromDraft(edited, saved).claude?.tools).toEqual(["Bash(foo(x), bar(y))", "Edit"]);
+  });
+});
+
 describe("skill files", () => {
+  it("keeps Windows line endings and does not read other encodings as text", () => {
+    const files = withSkillText([], "a\n");
+    const windows = [{ ...files[0]!, contentBase64: btoa("a\r\nb\r\n") }];
+    expect(skillText(withSkillText(windows, "a\nc\n"))).toBe("a\r\nc\r\n");
+    expect(skillText([{ path: "SKILL.md", contentBase64: btoa("caf\xe9") }])).toBeNull();
+  });
+
+  it("reads the header as YAML, or line by line when it is not", () => {
+    const header = (fields: string) => skillHeader(`---\n${fields}\n---\n`);
+    expect(header("name: lint # c\ndescription: x")).toEqual({
+      name: "lint",
+      hasDescription: true,
+    });
+    expect(header("name: lint\ndescription: Use when: x")).toEqual({
+      name: "lint",
+      hasDescription: true,
+    });
+  });
+
   it("replaces only SKILL.md and reads the name from its header", () => {
     const script = { path: "run.sh", contentBase64: "AAEC", executable: true };
     const text = '---\nname: "lint"\ndescription: >\n  Prüft Code\n---\nname: other\n';

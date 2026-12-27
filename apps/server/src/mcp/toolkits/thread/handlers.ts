@@ -299,7 +299,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
-    (input) => input.modelSelection === undefined,
+    (input) => input.modelSelection === undefined && input.agent === undefined,
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const {
@@ -308,6 +308,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return {
           threadId: thread.id,
           modelSelection: thread.modelSelection,
+          ...(thread.agentName == null ? {} : { agent: thread.agentName }),
           runtimeMode: thread.runtimeMode,
           interactionMode: thread.interactionMode,
         };
@@ -315,11 +316,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
     writesThread((input) =>
       Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
         const {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        if (input.agent === null) {
+          const cleared = yield* threads
+            .dispatch({
+              type: "thread.metadata.update",
+              threadId: thread.id,
+              commandId: yield* newCommandId(),
+              agentName: null,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          if (input.modelSelection === undefined) return { sequence: cleared.sequence };
+        }
+        const modelSelection = yield* required(input.modelSelection, "modelSelection");
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         yield* refuseAgentModePick({
           callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,

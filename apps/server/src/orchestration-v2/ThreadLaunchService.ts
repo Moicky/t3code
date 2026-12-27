@@ -301,10 +301,11 @@ export class ThreadLaunchService extends Context.Service<
       ThreadLaunchResult,
       ThreadLaunchError | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
-    /** `modelSelection`, chosen for no thread yet, with the agent's own model and effort. */
+    /** `modelSelection` with the agent's own model and effort, except where `chosen` says so. */
     readonly agentModelSelection: (input: {
       readonly agentName: string;
       readonly modelSelection: ModelSelection;
+      readonly chosen?: ThreadAgent.ChosenSelectionParts;
     }) => Effect.Effect<ModelSelection, ThreadAgent.ThreadAgentError>;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
@@ -1626,17 +1627,21 @@ const make = Effect.gen(function* () {
     const provider = (yield* providerRegistry.getProviders).find(
       (candidate) => candidate.instanceId === instanceId,
     );
-    const agent = yield* resolveAgent({ driverKind: provider?.driver ?? instanceId, name });
+    const agent = yield* resolveAgent({
+      driverKind: provider?.driver ?? instanceId,
+      instanceId,
+      name,
+    });
     return { provider, agent };
   });
 
   const agentModelSelection: ThreadLaunchService["Service"]["agentModelSelection"] = Effect.fn(
     "ThreadLaunchService.agentModelSelection",
-  )(function* ({ agentName, modelSelection }) {
+  )(function* ({ agentName, modelSelection, chosen }) {
     const { provider, agent } = yield* loadAgent(agentName, modelSelection.instanceId);
     return provider === undefined
       ? modelSelection
-      : ThreadAgent.agentModelSelection(provider, agent, modelSelection);
+      : ThreadAgent.agentModelSelection(provider, agent, modelSelection, chosen);
   });
 
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(

@@ -55,6 +55,7 @@ import {
   resolveSyncChoice,
   SyncPicker,
   useListText,
+  useShowCopyFailures,
 } from "./AgentLibraryParts";
 
 const HARNESSES: ReadonlyArray<LibraryHarness> = ["claude", "codex", "antigravity"];
@@ -87,8 +88,11 @@ export function SkillsSettingsPanel() {
   const list = useListText();
   const library = useAgentLibrary("skill");
   const [dialog, setDialog] = useState<SkillDialog | null>(null);
+  // A save that ends after its form was closed must not close the next one.
+  const close = () => setDialog((current) => (current === dialog ? null : current));
   const [updates, setUpdates] = useState<ReadonlyArray<SkillUpdate>>([]);
   const [busy, setBusy] = useState(false);
+  const showCopyFailures = useShowCopyFailures(library);
   const { rows, writable } = library;
   // One machine answers for each skill: the one its newest copy is on.
   const sourced = rows.filter(
@@ -151,17 +155,19 @@ export function SkillsSettingsPanel() {
     for (const row of targets) {
       const update = updateFor(row);
       if (update === undefined || !isLibraryItemName(row.name)) continue;
-      const failure = await installSkills(update.environmentId, [
+      const { failure, copyFailures } = await installSkills(update.environmentId, [
         {
           name: row.name,
           source: update.source,
           harnesses: row.harnesses,
           scope: row.scope ?? { kind: "machine" },
           expectedDigest: row.newest.entry.digest,
+          row,
         },
       ]);
-      if (failure?._tag === "Failure") {
-        failures.push(`${row.name}: ${formatEnvironmentQueryError(failure.cause, m)}`);
+      showCopyFailures(copyFailures);
+      if (failure !== null) {
+        failures.push(`${row.name}: ${formatEnvironmentQueryError(failure, m)}`);
       } else setUpdates((current) => current.filter((other) => other !== update));
     }
     setBusy(false);
@@ -232,7 +238,7 @@ export function SkillsSettingsPanel() {
                   ? list(row.harnesses.map((harness) => HARNESS_NAMES[harness]))
                   : agents.length > 0
                     ? gt`Only for ${{ agents: list(agents) }}`
-                    : gt({ context: "a skill no agent can use" })`Off`
+                    : gt`No agents use it yet`
               }
               removeNote={
                 agents.length > 0
@@ -246,7 +252,7 @@ export function SkillsSettingsPanel() {
                   </Button>
                 )
               }
-              onEdit={({ item, digest }) => {
+              onEdit={({ item, digest }, row) => {
                 if (item.kind === "skill") {
                   setDialog({ kind: "edit", row, saved: item.skill, digest });
                 }
@@ -263,9 +269,14 @@ export function SkillsSettingsPanel() {
       >
         <DialogPopup className="max-w-2xl">
           {dialog === null ? null : dialog.kind === "install" ? (
-            <InstallForm library={library} onClose={() => setDialog(null)} />
+            <InstallForm library={library} onClose={close} />
           ) : (
-            <SkillForm session={dialog} library={library} onClose={() => setDialog(null)} />
+            <SkillForm
+              key={dialog.row?.name ?? ""}
+              session={dialog}
+              library={library}
+              onClose={close}
+            />
           )}
         </DialogPopup>
       </Dialog>
@@ -395,7 +406,9 @@ function SkillForm({
   const formId = useId();
   const files = saved?.files ?? [];
   const agents = row === null ? [] : usedBy(row);
-  const [text, setText] = useState(saved === null ? NEW_SKILL : skillText(saved.files));
+  const savedText = saved === null ? NEW_SKILL : skillText(saved.files);
+  const [text, setText] = useState(savedText ?? "");
+  const edited = savedText !== null && text !== savedText;
   const [availability, setAvailability] = useState<AvailabilityChoice>({
     mode:
       saved === null || saved.harnesses.length > 0 ? "on" : agents.length > 0 ? "agents" : "off",
@@ -403,13 +416,14 @@ function SkillForm({
   });
   const [sync, setSync] = useState(() => initialSyncChoice(library, row));
   const [attempted, setAttempted] = useState(false);
+  const showCopyFailures = useShowCopyFailures(library);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const target = resolveSyncChoice(sync, library.writable);
   const harnesses = chosenHarnesses(availability);
   const { name, hasDescription } = skillHeader(text);
   const textProblem =
-    saved !== null && name !== saved.name && text !== skillText(saved.files)
+    saved !== null && name !== saved.name && edited
       ? gt`The name in the header has to stay ${{ name: saved.name }}.`
       : saved !== null
         ? null
@@ -436,15 +450,19 @@ function SkillForm({
         skill: {
           ...saved,
           name: saved?.name ?? name,
-          files: saved !== null && text === skillText(files) ? files : withSkillText(files, text),
+          files: saved !== null && !edited ? files : withSkillText(files, text),
           harnesses,
         },
       },
       expectedDigest: digest,
     });
     setSaving(false);
-    if (result._tag === "Failure") setFailure(formatEnvironmentQueryError(result.cause, m));
-    else onClose();
+    if (result.failure !== null) {
+      setFailure(formatEnvironmentQueryError(result.failure, m));
+      return;
+    }
+    showCopyFailures(result.copyFailures);
+    onClose();
   };
 
   const others = otherSkillFiles(files);
@@ -466,20 +484,31 @@ function SkillForm({
             void submit();
           }}
         >
-          <LibraryField
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- a file name
-            label="SKILL.md"
-            hint={saved === null ? <T>Write the skill here or paste a SKILL.md you have.</T> : null}
-            problem={attempted ? textProblem : null}
-          >
-            <Textarea
-              rows={12}
-              value={text}
-              spellCheck={false}
-              aria-invalid={attempted && textProblem !== null}
-              onChange={(event) => setText(event.target.value)}
-            />
-          </LibraryField>
+          {savedText === null ? (
+            <p className="text-sm text-muted-foreground">
+              <T>SKILL.md is not UTF-8 text, so it can't be edited here.</T>
+            </p>
+          ) : (
+            <LibraryField
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- a file name
+              label="SKILL.md"
+              hint={
+                saved === null ? <T>Write the skill here or paste a SKILL.md you have.</T> : null
+              }
+              problem={attempted ? textProblem : null}
+            >
+              {(control) => (
+                <Textarea
+                  {...control}
+                  rows={12}
+                  value={text}
+                  spellCheck={false}
+                  aria-invalid={attempted && textProblem !== null}
+                  onChange={(event) => setText(event.target.value)}
+                />
+              )}
+            </LibraryField>
+          )}
           {others.length > 0 ? (
             <div className="grid gap-2">
               <Label render={<span />}>
@@ -547,6 +576,7 @@ function InstallForm({
   const gt = useGT();
   const m = useMessages();
   const list = useListText();
+  const showCopyFailures = useShowCopyFailures(library);
   const formId = useId();
   const [source, setSource] = useState("");
   const [found, setFound] = useState<ReadonlyArray<LibrarySourceSkill> | null>(null);
@@ -583,7 +613,7 @@ function InstallForm({
     const { origin, scope } = target;
     setBusy(true);
     setFailure(null);
-    const failed = await installSkills(
+    const { failure: failed, copyFailures } = await installSkills(
       origin,
       found
         .filter(({ name }) => chosen.includes(name))
@@ -595,11 +625,13 @@ function InstallForm({
           expectedDigest:
             existing(skill.name)?.copies.find(({ environmentId }) => environmentId === origin)
               ?.entry.digest ?? null,
+          row: existing(skill.name) ?? null,
         })),
     );
     setBusy(false);
-    if (failed?._tag === "Failure") setFailure(formatEnvironmentQueryError(failed.cause, m));
-    else onClose();
+    showCopyFailures(copyFailures);
+    if (failed === null) onClose();
+    else setFailure(formatEnvironmentQueryError(failed, m));
   };
 
   return (
@@ -629,17 +661,20 @@ function InstallForm({
             label={<T>Repository</T>}
             hint={<T>A GitHub address, a folder in a repository, or owner/repo.</T>}
           >
-            <Input
-              dir="ltr"
-              value={source}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="owner/repo"
-              onChange={(event) => {
-                setSource(event.target.value);
-                setFound(null);
-              }}
-            />
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                value={source}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="owner/repo"
+                onChange={(event) => {
+                  setSource(event.target.value);
+                  setFound(null);
+                }}
+              />
+            )}
           </LibraryField>
           {found === null ? null : found.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -663,7 +698,9 @@ function InstallForm({
                       />
                       <span className="grid min-w-0 gap-0.5">
                         <span className="font-medium">{skill.name}</span>
-                        <span className="text-xs text-muted-foreground">{skill.description}</span>
+                        <span className="line-clamp-3 text-xs text-muted-foreground">
+                          {skill.description}
+                        </span>
                       </span>
                     </label>
                     <div className="ps-6">

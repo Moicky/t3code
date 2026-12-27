@@ -19,6 +19,14 @@ mobile app doesn't have these pages.
 
 The name can't change later.
 
+You can also run a whole thread as an agent. In Codex and Antigravity the thread then uses the
+agent's prompt, model and effort. An agent that limits tools, commands or the sandbox there works only as a
+subagent, not as a whole thread.
+
+The thread's permission mode replaces the agent's. For Claude, a thread also ignores the agent's
+color, isolation and initial prompt, and doesn't run its `SessionStart` hooks. To go back to a normal
+thread, choose **Stop using this agent** in the thread details.
+
 ## Add a skill
 
 - **New skill**: write a `SKILL.md` or paste one. Its header needs a `name` and a `description`.
@@ -32,6 +40,8 @@ skill's files, including changes you made to them.
 - **On**: every session of the tools you select can use it, in T3 Code and in the terminal.
 - **Only chosen agents**: normal sessions don't see it. Only agents that list it do.
 - **Off**: the files stay, but nothing uses them.
+
+A skill that agents use can't be removed. Take it off those agents first.
 
 ### Keep a skill for one agent
 

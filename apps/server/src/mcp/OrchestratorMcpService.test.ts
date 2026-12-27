@@ -95,6 +95,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as AgentLibrary from "../agentLibrary/AgentLibrary.ts";
+import * as ThreadAgent from "../orchestration-v2/ThreadAgent.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -4593,6 +4594,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           `${home}/.claude/agents/reviewer.md`,
           "---\nname: reviewer\ndescription: Reviews changes\nmodel: sonnet\neffort: high\n---\nReview.\n",
         );
+        yield* fs.writeFileString(
+          `${home}/.claude/agents/unusable.md`,
+          "---\nname: unusable\ndescription: Reviews\ntools: Read\nhooks:\n  Nope: []\n---\nReview.\n",
+        );
         const layerLibrary = AgentLibrary.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -4633,6 +4638,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             });
             const refused = yield* delegate("unknown").pipe(Effect.flip);
             assert.include(refused.message, 'Agent "unknown" is not defined for Claude');
+            // Claude Code would drop the whole definition, and with it the tool limits.
+            const unusable = yield* delegate("unusable").pipe(Effect.flip);
+            assert.include(unusable.message, "it has hooks T3 Code cannot pass on");
             assert.lengthOf(commands, 0);
 
             yield* delegate("reviewer");
@@ -4668,6 +4676,53 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
         }
       }),
+  );
+
+  it.effect.each([
+    { driver: "codex", options: {} },
+    { driver: "codex", options: { extra: { features: { apps: true } } } },
+    { driver: "codex", options: { extra: { sandbox_mode: "read-only" } }, limit: "sandbox_mode" },
+    { driver: "codex", options: { extra: { approval_policy: "never" } }, limit: "approval_policy" },
+    {
+      driver: "codex",
+      options: { extra: { features: { shell_tool: false } } },
+      limit: "features.shell_tool",
+    },
+    { driver: "antigravity", options: { model: "gemini" } },
+    { driver: "antigravity", options: { tools: [] }, limit: "tools" },
+    {
+      driver: "antigravity",
+      options: { commandExecutionPolicy: "deny" },
+      limit: "commandExecutionPolicy",
+    },
+  ])("refuses a $driver agent whose limits its thread would drop: $limit", (agent) =>
+    Effect.gen(function* () {
+      const resolve = yield* ThreadAgent.makeResolve;
+      const outcome = yield* resolve({
+        driverKind: agent.driver,
+        instanceId: ProviderInstanceId.make(agent.driver),
+        name: "reviewer",
+      }).pipe(
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      );
+      if (agent.limit === undefined) assert.isUndefined(outcome);
+      else assert.include(outcome, `cannot apply its ${agent.limit} to a`);
+    }).pipe(
+      Effect.provideService(
+        AgentLibrary.AgentLibrary,
+        AgentLibrary.AgentLibrary.of({
+          resolveForThread: () =>
+            Effect.succeed({
+              name: "reviewer",
+              description: "Reviews",
+              prompt: "Review.",
+              skills: [],
+              [agent.driver]: agent.options,
+            }),
+        } as unknown as AgentLibrary.AgentLibrary["Service"]),
+      ),
+    ),
   );
 
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>

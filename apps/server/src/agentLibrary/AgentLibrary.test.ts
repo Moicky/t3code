@@ -19,6 +19,11 @@ const ALL: ReadonlyArray<LibraryHarness> = ["claude", "codex", "antigravity"];
 const everywhere = { kind: "all" } as const;
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
+const thread = (driverKind: string, instanceId = driverKind) => ({
+  driverKind,
+  instanceId: ProviderInstanceId.make(instanceId),
+});
+
 const setup = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -56,9 +61,11 @@ const setup = Effect.gen(function* () {
       ),
     ),
   );
-  const library = yield* AgentLibrary.AgentLibrary.pipe(Effect.provide(layer));
+  const start = AgentLibrary.AgentLibrary.pipe(Effect.provide(layer));
+  const library = yield* start;
   return {
     fs,
+    start,
     library,
     at,
     write,
@@ -201,10 +208,10 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
       const agent = yield* library.get({ kind: "agent", name: "critic" });
       assert(agent.item.kind === "agent");
       assert.strictEqual(agent.item.agent.prompt, "Be kind.");
-      const run = yield* library.resolveForThread({ driverKind: "codex", name: "critic" });
+      const run = yield* library.resolveForThread({ ...thread("codex"), name: "critic" });
       assert.include(run.prompt, pathIn(".agents/skills"));
       const absent = yield* Effect.flip(
-        library.resolveForThread({ driverKind: "antigravity", name: "critic" }),
+        library.resolveForThread({ ...thread("antigravity"), name: "critic" }),
       );
       assert.strictEqual(absent.reason, "not-found");
       assert.include(absent.message, "Antigravity");
@@ -306,6 +313,197 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
         (yield* library.list).tombstones.map(({ kind }) => kind),
         ["skill"],
       );
+    }),
+  );
+
+  it.effect("runs an agent from its instance's own folder and fills the homes that lack it", () =>
+    Effect.gen(function* () {
+      const { library, write, exists } = yield* setup;
+      const text = "---\nname: critic\ndescription: Reviews # why\n---\n\nBe kind.\n";
+      yield* write(".claude/agents/critic.md", text);
+      const onWork = { ...thread("claudeAgent", "claude_work"), name: "critic" };
+      const main = yield* library.resolveForThread({ ...thread("claudeAgent"), name: "critic" });
+      assert.strictEqual(main.prompt, "Be kind.");
+      assert.strictEqual(
+        (yield* Effect.flip(library.resolveForThread(onWork))).reason,
+        "not-found",
+      );
+
+      const { item, digest } = yield* library.get({ kind: "agent", name: "critic" });
+      const saved = yield* library.put({ item, scope: everywhere, expectedDigest: digest });
+      assert.strictEqual(saved.digest, digest);
+      assert.isTrue(yield* exists(".claude-work/agents/critic.md"));
+      assert.strictEqual((yield* library.resolveForThread(onWork)).prompt, "Be kind.");
+
+      const older = { updatedAt: "1960-01-01T00:00:00.000Z", scope: everywhere };
+      const stalePut = yield* Effect.flip(library.put({ item, ...older, expectedDigest: digest }));
+      assert.strictEqual(stalePut.reason, "changed");
+      const named = { kind: "agent", name: "critic" } as const;
+      const staleRemove = yield* Effect.flip(
+        library.remove({ ...named, expectedDigest: digest, tombstone: { ...named, ...older } }),
+      );
+      assert.strictEqual(staleRemove.reason, "changed");
+    }),
+  );
+
+  it.effect("leaves agents behind a link alone, but not when the whole folder is one", () =>
+    Effect.gen(function* () {
+      const { fs, library, at, write, read, exists, putAgent } = yield* setup;
+      const text = "---\nname: theirs\ndescription: Theirs\n---\n\nHi.\n";
+      yield* write("team/theirs.md", text);
+      yield* write("dotfiles/agents/keep.txt", "");
+      yield* write(".claude/settings.json", "{}");
+      yield* fs.symlink(at("dotfiles/agents"), at(".claude/agents"));
+      yield* fs.symlink(at("team"), at(".claude/agents/team"));
+      const [entry] = (yield* library.list).agents;
+      assert.include(entry?.problem ?? "", "link to a file outside");
+      const target = { name: "theirs", expectedDigest: entry?.digest ?? "" };
+      const refused = yield* Effect.flip(library.remove({ kind: "agent", ...target }));
+      assert.strictEqual(refused.reason, "read-only");
+      const edit = yield* Effect.flip(
+        putAgent({ name: "theirs", claude: {} }, target.expectedDigest),
+      );
+      assert.strictEqual(edit.reason, "read-only");
+      assert.strictEqual(yield* read("team/theirs.md"), text);
+
+      yield* putAgent({ claude: {} }, null);
+      assert.isTrue(yield* exists("dotfiles/agents/critic.md"));
+    }),
+  );
+
+  it.effect("rewrites only what an edit changes in an agent's files", () =>
+    Effect.gen(function* () {
+      const { library, write, read, putSkill } = yield* setup;
+      const skill = yield* putSkill({ harnesses: [] }, null);
+      const yaml = (model: string) =>
+        `---\n# Mine\nname: critic\ndescription: "Reviews"\nbudget: 12345678901234567890\ntools: Read, Grep\nmodel: ${model} # fast\n---\n\nBe kind.\n`;
+      const toml = (model: string) =>
+        `# Mine\nname = "critic"\ndescription = "Reviews"\ndeveloper_instructions = """\nBe kind."""\nmodel = "${model}"\nratio = 1.0 # exact\n\n[mcp_servers.docs] # docs\nurl = "https://docs.example"\n`;
+      yield* write(".claude/agents/critic.md", yaml("opus"));
+      yield* write(".codex/agents/critic.toml", toml("one"));
+      const { item, digest } = yield* library.get({ kind: "agent", name: "critic" });
+      assert(item.kind === "agent");
+      const { claude, codex } = item.agent;
+      const agent = {
+        ...item.agent,
+        claude: { ...claude, model: "sonnet" },
+        codex: { ...codex, model: "two" },
+      };
+      const put = (next: LibraryAgent, expectedDigest: string) =>
+        library.put({ item: { kind: "agent", agent: next }, scope: everywhere, expectedDigest });
+      const saved = yield* put(agent, digest);
+      assert.strictEqual(yield* read(".claude/agents/critic.md"), yaml("sonnet"));
+      assert.strictEqual(yield* read(".claude-work/agents/critic.md"), yaml("sonnet"));
+      assert.strictEqual(yield* read(".codex/agents/critic.toml"), toml("two"));
+
+      yield* put({ ...agent, skills: ["review"] }, saved.digest);
+      const files = [".claude/agents/critic.md", ".codex/agents/critic.toml"];
+      const before = yield* Effect.forEach(files, read);
+      yield* putSkill({ harnesses: ALL }, skill.digest);
+      assert.deepStrictEqual(
+        yield* Effect.forEach(files, read),
+        before.map((text) => text.replace("/.agents/skills-store/", "/.agents/skills/")),
+      );
+      assert.include(before[1], "ratio = 1.0 # exact");
+    }),
+  );
+
+  it.effect("edits a linked skill where it is and keeps sight of it without a harness", () =>
+    Effect.gen(function* () {
+      const { fs, library, at, write, read, exists, putSkill } = yield* setup;
+      yield* write("work/mine/SKILL.md", "Look.\n");
+      yield* write("work/mine/old.txt", "old");
+      yield* write("work/mine/__pycache__/x.pyc", "x");
+      yield* write(".claude/skills/other/SKILL.md", "Look.\n");
+      yield* fs.symlink(at("work/mine"), at(".claude/skills/review"));
+      const folder = yield* fs.stat(at("work/mine"));
+      const { digest } = yield* library.get({ kind: "skill", name: "review" });
+      const files = ["SKILL.md", "docs/new.md", "Thumbs.db"].map((path) => ({
+        path,
+        contentBase64: base64("New.\n"),
+      }));
+      const edited = yield* putSkill({ files, harnesses: ["claude"] }, digest);
+      assert.strictEqual(yield* read("work/mine/SKILL.md"), "New.\n");
+      assert.strictEqual(yield* read("work/mine/docs/new.md"), "New.\n");
+      assert.deepStrictEqual((yield* fs.readDirectory(at("work/mine"))).sort(), [
+        "SKILL.md",
+        "__pycache__",
+        "docs",
+      ]);
+      assert.deepStrictEqual((yield* fs.stat(at("work/mine"))).ino, folder.ino);
+
+      const hidden = yield* putSkill({ files, harnesses: [] }, edited.digest);
+      assert.isFalse(yield* exists(".claude/skills/review"));
+      const entry = (yield* library.list).skills.find(({ name }) => name === "review");
+      assert.strictEqual(entry?.digest, hidden.digest);
+      assert.strictEqual(entry?.sync?.digest, hidden.digest);
+      assert.strictEqual(yield* read("work/mine/SKILL.md"), "New.\n");
+    }),
+  );
+
+  it.effect("brings back what a stopped change had moved aside", () =>
+    Effect.gen(function* () {
+      const { fs, start, library, at, write, read } = yield* setup;
+      yield* write(".claude/skills/.t3-library-abc/review/SKILL.md", "Only copy.\n");
+      yield* write(".claude/skills/.t3-library-tmp-abc/half/SKILL.md", "Half.\n");
+      yield* write(".claude/agents/team/.t3-library-abc/critic.md", "Agent.\n");
+      yield* start;
+      assert.strictEqual(yield* read(".claude/skills/review/SKILL.md"), "Only copy.\n");
+      assert.strictEqual(yield* read(".claude/agents/team/critic.md"), "Agent.\n");
+
+      yield* write(".claude/skills/.t3-library-def/review/SKILL.md", "Old.\n");
+      // Another running server is still using this one.
+      const busy = `.t3-library-${process.ppid}-abc`;
+      yield* write(`.claude/skills/${busy}/busy/SKILL.md`, "Busy.\n");
+      yield* library.list;
+      assert.strictEqual(yield* read(".claude/skills/review/SKILL.md"), "Only copy.\n");
+      assert.deepStrictEqual((yield* fs.readDirectory(at(".claude/skills"))).sort(), [
+        busy,
+        "review",
+      ]);
+    }),
+  );
+
+  it.effect("replaces and deletes nothing that is not its own", () =>
+    Effect.gen(function* () {
+      const { fs, library, at, write, read, exists, putSkill, putAgent } = yield* setup;
+      yield* write(".codex/skills/other/SKILL.md", "Look.\n");
+      yield* write(".codex/config.toml", "");
+      yield* fs.symlink(at("usb/review"), at(".codex/skills/review"));
+      const refused = yield* Effect.flip(putSkill({ harnesses: ["codex"] }, null));
+      assert.strictEqual(refused.reason, "invalid");
+      assert.strictEqual(yield* fs.readLink(at(".codex/skills/review")), at("usb/review"));
+      yield* fs.remove(at(".codex/skills/review"));
+
+      yield* write(".claude/skills/review/SKILL.md", "Look.\n");
+      yield* write(".claude/skills/review/docs/a.md", "a");
+      yield* fs.symlink("docs/a.md", at(".claude/skills/review/b.md"));
+      yield* fs.makeDirectory(at(".claude/skills/review/out"));
+      const { item, digest } = yield* library.get({ kind: "skill", name: "review" });
+      assert(item.kind === "skill");
+      const moved = yield* putSkill({ files: item.skill.files, harnesses: ALL }, digest);
+      assert.strictEqual(yield* fs.readLink(at(".agents/skills/review/b.md")), "docs/a.md");
+      assert.isTrue(yield* exists(".agents/skills/review/out"));
+
+      const text = "---\nname: critic\ndescription: Reviews\n---\n";
+      yield* write(".gemini/config/agents/critic/agent.md", text);
+      yield* write(".gemini/config/agents/critic/.notes", "mine");
+      const agent = yield* library.get({ kind: "agent", name: "critic" });
+      yield* library.remove({ kind: "agent", name: "critic", expectedDigest: agent.digest });
+      assert.isFalse(yield* exists(".gemini/config/agents/critic/agent.md"));
+      assert.strictEqual(yield* read(".gemini/config/agents/critic/.notes"), "mine");
+
+      yield* putAgent({ name: "user", skills: ["review"], claude: {} }, null);
+      const removal = { kind: "skill", name: "review" } as const;
+      const used = yield* Effect.flip(
+        library.remove({
+          ...removal,
+          expectedDigest: moved.digest,
+          tombstone: { ...removal, scope: everywhere, updatedAt: "2999-01-01T00:00:00.000Z" },
+        }),
+      );
+      assert.strictEqual(used.reason, "invalid");
+      assert.include(used.message, "user");
     }),
   );
 

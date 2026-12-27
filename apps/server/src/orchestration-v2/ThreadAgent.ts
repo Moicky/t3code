@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as AgentLibrary from "../agentLibrary/AgentLibrary.ts";
+import { claudeThreadAgent } from "./claudeThreadAgent.ts";
 
 const AGENT_DRIVERS: Readonly<Record<string, string>> = {
   claudeAgent: "Claude",
@@ -41,13 +42,62 @@ export class ThreadAgentUnreadableError extends Schema.TaggedError<ThreadAgentUn
   }
 }
 
+/** Running it anyway would drop a limit its author set, or something it relies on. */
+export class ThreadAgentUnsupportedOptionError extends Schema.TaggedError<ThreadAgentUnsupportedOptionError>()(
+  "ThreadAgentUnsupportedOptionError",
+  { agentName: Schema.String, problem: Schema.String },
+) {
+  override get message(): string {
+    return `Agent "${this.agentName}" cannot run as a thread: ${this.problem}.`;
+  }
+}
+
 export const ThreadAgentError = Schema.Union([
   ThreadAgentUnsupportedProviderError,
   ThreadAgentNotFoundError,
   ThreadAgentUnreadableError,
+  ThreadAgentUnsupportedOptionError,
 ]);
 export type ThreadAgentError = typeof ThreadAgentError.Type;
 export const isThreadAgentError = Schema.is(ThreadAgentError);
+
+/** Codex settings that limit an agent and that T3 Code sets for the whole session instead. */
+const CODEX_LIMITS = [
+  "sandbox_mode",
+  "sandbox_workspace_write",
+  "approval_policy",
+  "default_permissions",
+  "permissions",
+];
+
+function unsupportedOption(driverKind: string, agent: LibraryAgent): string | undefined {
+  const cannotApply = (names: ReadonlyArray<string>) =>
+    names.length === 0
+      ? undefined
+      : `T3 Code cannot apply its ${names.join(", ")} to a ${AGENT_DRIVERS[driverKind]} thread`;
+  if (driverKind === "claudeAgent") {
+    const claude = claudeThreadAgent(agent);
+    return typeof claude === "string" ? claude : undefined;
+  }
+  if (driverKind === "antigravity") {
+    const { tools, commandExecutionPolicy } = agent.antigravity ?? {};
+    return cannotApply([
+      ...(tools === undefined ? [] : ["tools"]),
+      ...(commandExecutionPolicy === undefined ? [] : ["commandExecutionPolicy"]),
+    ]);
+  }
+  const extra = agent.codex?.extra ?? {};
+  const switchedOff = ["features", "tools"].flatMap((table) =>
+    Object.entries(extra[table] ?? {}).flatMap(([name, value]) =>
+      value === false ? [`${table}.${name}`] : [],
+    ),
+  );
+  return cannotApply([
+    ...CODEX_LIMITS.filter((name) => extra[name] !== undefined),
+    ...(extra.web_search === "disabled" ? ["web_search"] : []),
+    ...switchedOff,
+  ]);
+}
 
 /** Claude runs an unknown agent name as a normal session, so every start resolves it here first. */
 export const makeResolve = Effect.gen(function* () {
@@ -55,6 +105,8 @@ export const makeResolve = Effect.gen(function* () {
   const library = yield* Effect.serviceOption(AgentLibrary.AgentLibrary);
   return Effect.fn("ThreadAgent.resolve")(function* (input: {
     readonly driverKind: string;
+    /** Each instance has its own config folder, and so its own agents. */
+    readonly instanceId: ModelSelection["instanceId"];
     readonly name: string;
   }): Effect.fn.Return<LibraryAgent, ThreadAgentError> {
     const target = { agentName: input.name, driverKind: input.driverKind };
@@ -62,7 +114,7 @@ export const makeResolve = Effect.gen(function* () {
       return yield* new ThreadAgentUnsupportedProviderError(target);
     }
     if (Option.isNone(library)) return yield* new ThreadAgentNotFoundError(target);
-    return yield* library.value.resolveForThread(input).pipe(
+    const agent = yield* library.value.resolveForThread(input).pipe(
       Effect.mapError((cause) =>
         cause.reason === "not-found"
           ? new ThreadAgentNotFoundError(target)
@@ -73,6 +125,11 @@ export const makeResolve = Effect.gen(function* () {
             }),
       ),
     );
+    const problem = unsupportedOption(input.driverKind, agent);
+    if (problem !== undefined) {
+      return yield* new ThreadAgentUnsupportedOptionError({ agentName: input.name, problem });
+    }
+    return agent;
   });
 });
 
@@ -114,22 +171,32 @@ export function agentEffort(
     : undefined;
 }
 
-/** `inherited` with the agent's own model and effort, for a caller that chose neither. */
+/** The parts of a selection its caller named itself; an agent fills only the others. */
+export const ChosenSelectionParts = Schema.Struct({
+  model: Schema.Boolean,
+  options: Schema.Boolean,
+});
+export type ChosenSelectionParts = typeof ChosenSelectionParts.Type;
+
+/** `selection` with the agent's own model and effort, each only where the caller chose none. */
 export function agentModelSelection(
   provider: ServerProvider,
   agent: LibraryAgent,
-  inherited: ModelSelection,
+  selection: ModelSelection,
+  chosen: ChosenSelectionParts = { model: false, options: false },
 ): ModelSelection {
-  const model = agentModel(provider, agent) ?? inherited.model;
+  const model = (chosen.model ? undefined : agentModel(provider, agent)) ?? selection.model;
   const effort = agentEffort(provider, agent, model);
   // Options belong to a model, so another one starts from its own defaults.
-  const kept = model === inherited.model ? (inherited.options ?? []) : [];
-  const options =
-    effort === undefined ? kept : [...kept.filter(({ id }) => id !== effort.id), effort];
+  const kept = chosen.options || model === selection.model ? (selection.options ?? []) : [];
+  const keepsEffort =
+    effort === undefined ||
+    (chosen.options && (kept.length === 0 || kept.some(({ id }) => id === effort.id)));
+  const options = keepsEffort ? kept : [...kept.filter(({ id }) => id !== effort.id), effort];
   return {
-    instanceId: inherited.instanceId,
+    instanceId: selection.instanceId,
     model,
-    ...(options.length === 0 ? {} : { options }),
+    ...(options.length === 0 && !chosen.options ? {} : { options }),
   };
 }
 

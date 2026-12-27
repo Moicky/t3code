@@ -39,6 +39,7 @@ import {
   resolveSyncChoice,
   SyncPicker,
   useListText,
+  useShowCopyFailures,
 } from "./AgentLibraryParts";
 
 interface AgentSession {
@@ -84,7 +85,7 @@ export function AgentsSettingsPanel() {
             row={row}
             library={library}
             harnessText={list(row.harnesses.map((harness) => HARNESS_NAMES[harness]))}
-            onEdit={({ item, digest }) => {
+            onEdit={({ item, digest }, row) => {
               if (item.kind === "agent") open({ row, saved: item.agent, digest });
             }}
           />
@@ -102,7 +103,8 @@ export function AgentsSettingsPanel() {
               key={session.id}
               session={session}
               library={library}
-              onClose={() => setSession(null)}
+              // A save that ends after its form was closed must not close the next one.
+              onClose={() => setSession((current) => (current === session ? null : current))}
             />
           )}
         </DialogPopup>
@@ -167,6 +169,7 @@ function AgentForm({
   const [draft, setDraft] = useState(() => agentDraft(saved));
   const [sync, setSync] = useState(() => initialSyncChoice(library, row));
   const [attempted, setAttempted] = useState(false);
+  const showCopyFailures = useShowCopyFailures(library);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const target = resolveSyncChoice(sync, library.writable);
@@ -207,8 +210,12 @@ function AgentForm({
       expectedDigest: digest,
     });
     setSaving(false);
-    if (result._tag === "Failure") setFailure(formatEnvironmentQueryError(result.cause, m));
-    else onClose();
+    if (result.failure !== null) {
+      setFailure(formatEnvironmentQueryError(result.failure, m));
+      return;
+    }
+    showCopyFailures(result.copyFailures);
+    onClose();
   };
 
   return (
@@ -230,35 +237,44 @@ function AgentForm({
           }}
         >
           <LibraryField label={<T>Name</T>} problem={problemIn("name", "name-taken")}>
-            <Input
-              dir="ltr"
-              value={draft.name}
-              disabled={row !== null}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="code-reviewer"
-              aria-invalid={problemIn("name", "name-taken") !== null}
-              onChange={(event) => update({ name: event.target.value })}
-            />
+            {(control) => (
+              <Input
+                {...control}
+                dir="ltr"
+                value={draft.name}
+                disabled={row !== null}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="code-reviewer"
+                aria-invalid={problemIn("name", "name-taken") !== null}
+                onChange={(event) => update({ name: event.target.value })}
+              />
+            )}
           </LibraryField>
           <LibraryField
             label={<T>Description</T>}
             hint={<T>Tells other agents when to hand work to this one.</T>}
             problem={problemIn("description")}
           >
-            <Textarea
-              rows={2}
-              value={draft.description}
-              aria-invalid={problemIn("description") !== null}
-              onChange={(event) => update({ description: event.target.value })}
-            />
+            {(control) => (
+              <Textarea
+                {...control}
+                rows={2}
+                value={draft.description}
+                aria-invalid={problemIn("description") !== null}
+                onChange={(event) => update({ description: event.target.value })}
+              />
+            )}
           </LibraryField>
           <LibraryField label={<T context="an agent's instructions">Prompt</T>}>
-            <Textarea
-              rows={8}
-              value={draft.prompt}
-              onChange={(event) => update({ prompt: event.target.value })}
-            />
+            {(control) => (
+              <Textarea
+                {...control}
+                rows={8}
+                value={draft.prompt}
+                onChange={(event) => update({ prompt: event.target.value })}
+              />
+            )}
           </LibraryField>
           <div className="grid gap-2">
             <Label render={<span />}>
@@ -296,22 +312,28 @@ function AgentForm({
             own={
               <>
                 <LibraryField label={<T>Blocked tools</T>}>
-                  <Input
-                    dir="ltr"
-                    value={draft.claude.disallowedTools}
-                    spellCheck={false}
-                    // oxlint-disable-next-line t3code/no-untranslated-copy -- Claude's own tool names
-                    placeholder="Write, Edit"
-                    onChange={(event) => claude({ disallowedTools: event.target.value })}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      dir="ltr"
+                      value={draft.claude.disallowedTools}
+                      spellCheck={false}
+                      // oxlint-disable-next-line t3code/no-untranslated-copy -- Claude's own tool names
+                      placeholder="Write, Edit"
+                      onChange={(event) => claude({ disallowedTools: event.target.value })}
+                    />
+                  )}
                 </LibraryField>
                 <LibraryField label={<T>Maximum turns</T>} problem={problemIn("maxTurns")}>
-                  <Input
-                    value={draft.claude.maxTurns}
-                    inputMode="numeric"
-                    aria-invalid={problemIn("maxTurns") !== null}
-                    onChange={(event) => claude({ maxTurns: event.target.value })}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      value={draft.claude.maxTurns}
+                      inputMode="numeric"
+                      aria-invalid={problemIn("maxTurns") !== null}
+                      onChange={(event) => claude({ maxTurns: event.target.value })}
+                    />
+                  )}
                 </LibraryField>
                 <LibraryChoice
                   label={gt`Permission mode`}
@@ -347,14 +369,17 @@ function AgentForm({
                     }
                     problem={problemIn("mcpServers")}
                   >
-                    <Textarea
-                      dir="ltr"
-                      rows={3}
-                      value={draft.claude.mcpServers}
-                      spellCheck={false}
-                      aria-invalid={problemIn("mcpServers") !== null}
-                      onChange={(event) => claude({ mcpServers: event.target.value })}
-                    />
+                    {(control) => (
+                      <Textarea
+                        {...control}
+                        dir="ltr"
+                        rows={3}
+                        value={draft.claude.mcpServers}
+                        spellCheck={false}
+                        aria-invalid={problemIn("mcpServers") !== null}
+                        onChange={(event) => claude({ mcpServers: event.target.value })}
+                      />
+                    )}
                   </LibraryField>
                 </div>
                 <label className="flex items-center gap-2 text-sm sm:col-span-2">
@@ -501,20 +526,25 @@ function ModelField({
   const listId = useId();
   return (
     <LibraryField label={<T>Model</T>}>
-      <Input
-        dir="ltr"
-        value={value}
-        list={listId}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder={gt`Not set`}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      <datalist id={listId}>
-        {suggestions.map((model) => (
-          <option key={model} value={model} />
-        ))}
-      </datalist>
+      {(control) => (
+        <>
+          <Input
+            {...control}
+            dir="ltr"
+            value={value}
+            list={listId}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={gt`Not set`}
+            onChange={(event) => onChange(event.target.value)}
+          />
+          <datalist id={listId}>
+            {suggestions.map((model) => (
+              <option key={model} value={model} />
+            ))}
+          </datalist>
+        </>
+      )}
     </LibraryField>
   );
 }
@@ -531,12 +561,15 @@ function ToolsField({
       label={<T context="what an agent may use">Tools</T>}
       hint={<T>Separate them with commas. Leave empty to allow all.</T>}
     >
-      <Input
-        dir="ltr"
-        value={value}
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-      />
+      {(control) => (
+        <Input
+          {...control}
+          dir="ltr"
+          value={value}
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
     </LibraryField>
   );
 }

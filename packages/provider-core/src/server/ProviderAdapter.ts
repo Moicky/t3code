@@ -89,8 +89,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    * A `Redacted` label names the account, so a renewed token is not taken for another login.
    */
   environment: Schema.optional(Schema.Record(Schema.String, Schema.Redacted(Schema.String))),
-  /** The agent definition the thread runs as, read again for every turn. */
-  agent: Schema.optional(LibraryAgent),
+  /** The agent definition the thread runs as, read again for every turn. Null: it once did. */
+  agent: Schema.optional(Schema.NullOr(LibraryAgent)),
 });
 export type ProviderAdapterRuntimePolicy = typeof ProviderAdapterRuntimePolicy.Type;
 

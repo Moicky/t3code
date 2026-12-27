@@ -9,7 +9,7 @@ import {
   quoteSpecialValues,
 } from "../provider/Drivers/skillFrontmatter.ts";
 
-export type Yaml = Pick<typeof import("yaml"), "parse" | "stringify">;
+export type Yaml = Pick<typeof import("yaml"), "parse" | "parseDocument" | "stringify">;
 type Fields = Record<string, Schema.Json>;
 
 /** What one agent file says, before it is matched with the agent's other files. */
@@ -57,13 +57,32 @@ const decodeFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Sch
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Equal for equal JSON, whatever the order of its keys. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value) ?? "null";
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(",")}}`;
+}
+
 const cleanText = (text: string) => text.replace(/\r\n?/g, "\n").trim();
 
 /** Reads a Markdown file's frontmatter as Claude does, unquoted colons included. */
 export function parseFrontmatter(
   yaml: Yaml,
   text: string,
-): { readonly fields?: unknown; readonly body: string } | undefined {
+):
+  | {
+      readonly fields?: unknown;
+      /** The YAML that parsed, repaired where Claude is more lenient than YAML. */
+      readonly source?: string;
+      readonly body: string;
+    }
+  | undefined {
   const contents = text.replace(/^\uFEFF/, "");
   const match = FRONTMATTER.exec(contents);
   if (match === null) return undefined;
@@ -72,7 +91,11 @@ export function parseFrontmatter(
   const repaired = quoteColonPlainScalars(source);
   for (const candidate of [source, repaired, quoteSpecialValues(repaired)]) {
     try {
-      return { fields: yaml.parse(candidate, { logLevel: "error" }) ?? {}, body };
+      return {
+        fields: yaml.parse(candidate, { logLevel: "error" }) ?? {},
+        source: candidate,
+        body,
+      };
     } catch {
       continue;
     }
@@ -206,31 +229,162 @@ export const promptWithSkills = (prompt: string, skillPaths: ReadonlyArray<strin
         .join("\n")
         .trimEnd();
 
-export function renderAgentFile(harness: LibraryHarness, file: AgentFile, yaml: Yaml): string {
+/** The file's keys and values, without the prompt. */
+function fieldsOf(harness: LibraryHarness, file: AgentFile): Fields {
   const { extra, ...modeled } = file.options;
   const fields: Fields = { name: file.name, description: file.description };
   for (const [option, value] of Object.entries(modeled)) {
     const key = FIELDS[harness][option]?.[0];
     if (key !== undefined) fields[key] = value;
   }
-  const all = { ...fields, ...(isRecord(extra) ? (extra as Fields) : {}) };
-  const prompt = promptWithSkills(file.prompt, file.skillPaths);
-  if (harness !== "codex") {
-    return `---\n${yaml.stringify(all, { lineWidth: 0 })}---\n\n${prompt}\n`;
-  }
+  return { ...fields, ...(isRecord(extra) ? (extra as Fields) : {}) };
+}
+
+/** Keys to set, and keys to drop as undefined, to turn one file's fields into the other's. */
+const changedFields = (before: Fields, after: Fields) =>
+  [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .filter(
+      (key) =>
+        canonicalJson(before[key]) !== canonicalJson(after[key]) || key in before !== key in after,
+    )
+    .map((key) => [key, after[key]] as const);
+
+function tomlStatement(key: string, value: Schema.Json): string {
   // stringify would put the whole prompt on one escaped line, which nobody can edit by hand.
-  const literal = !prompt.includes("'''") && !/[\u0000-\u0008\u000B-\u001F\u007F]/.test(prompt);
-  const { name, description, ...rest } = all;
+  const literal =
+    key === "developer_instructions" &&
+    typeof value === "string" &&
+    !value.includes("'''") &&
+    !/[\u0000-\u0008\u000B-\u001F\u007F]/.test(value);
+  return literal ? `${key} = '''\n${value}\n'''` : stringifyToml({ [key]: value }).trimEnd();
+}
+
+/** The file's leading statements, comments and blank lines as they stand, then its tables. */
+function splitToml(text: string) {
+  const lines = text.split("\n");
+  const statements: Array<{ readonly key: string | undefined; readonly text: string }> = [];
+  let at = 0;
+  while (at < lines.length && !/^\s*\[/.test(lines[at]!)) {
+    const fence = /^[^#=]*=\s*('''|""")/.exec(lines[at]!)?.[1];
+    let end = at + 1;
+    for (; end <= lines.length; end += 1) {
+      // Cheap to skip: a long prompt cannot end before its closing quotes.
+      if (fence !== undefined && end < lines.length && !lines[end - 1]!.includes(fence)) continue;
+      const statement = lines.slice(at, end).join("\n");
+      try {
+        statements.push({ key: Object.keys(parseToml(statement))[0], text: statement });
+        break;
+      } catch {
+        continue;
+      }
+    }
+    if (end > lines.length) return undefined;
+    at = end;
+  }
+  return { statements, tables: lines.slice(at) };
+}
+
+/** `previous` with only the changed top-level keys rewritten, or undefined when that is not possible. */
+function editToml(previous: string, changed: ReturnType<typeof changedFields>): string | undefined {
+  const split = splitToml(previous.replace(/\r\n/g, "\n"));
+  if (split === undefined) return undefined;
+  const values = new Map(changed);
+  const added = new Set(changed.flatMap(([key, value]) => (value === undefined ? [] : [key])));
+  const top = split.statements.flatMap(({ key, text }) => {
+    if (key === undefined || !values.has(key)) return [text];
+    const value = values.get(key);
+    added.delete(key);
+    return value === undefined ? [] : [tomlStatement(key, value)];
+  });
+  const blanks: Array<string> = [];
+  while (top.at(-1)?.trim() === "") blanks.push(top.pop()!);
   return [
+    ...top,
+    ...[...added].map((key) => tomlStatement(key, values.get(key)!)),
+    ...blanks,
+    ...split.tables,
+  ]
+    .join("\n")
+    .trimEnd()
+    .concat("\n");
+}
+
+/** With `previous`, a file's text, only what differs from it is rewritten. */
+export function renderAgentFile(
+  harness: LibraryHarness,
+  file: AgentFile,
+  yaml: Yaml,
+  previous?: string,
+): string {
+  const fields = fieldsOf(harness, file);
+  const prompt = promptWithSkills(file.prompt, file.skillPaths);
+  const before =
+    previous === undefined ? undefined : parseAgentFile(harness, previous, file.name, yaml);
+  const usable = previous !== undefined && before !== undefined && before.problem === undefined;
+  const changed = usable ? changedFields(fieldsOf(harness, before), fields) : [];
+  const samePrompt = usable && promptWithSkills(before.prompt, before.skillPaths) === prompt;
+  if (usable && samePrompt && changed.length === 0) return previous;
+  if (harness !== "codex") {
+    const old = usable ? parseFrontmatter(yaml, previous) : undefined;
+    if (old?.source === undefined) {
+      return `---\n${yaml.stringify(fields, { lineWidth: 0 })}---\n\n${prompt}\n`;
+    }
+    let head = old.source.trimEnd().concat("\n");
+    if (changed.length > 0) {
+      // Plain numbers would round a value too large for one.
+      const document = yaml.parseDocument(old.source, { intAsBigInt: true, logLevel: "error" });
+      for (const [key, value] of changed) {
+        if (value === undefined) document.delete(key);
+        else document.set(key, value);
+      }
+      const flowCollectionPadding = !/[[{][^\s\]}]/.test(old.source);
+      head = document.toString({ lineWidth: 0, flowCollectionPadding });
+    }
+    return `---\n${head}---\n${samePrompt ? old.body : `\n${prompt}\n`}`;
+  }
+  if (usable) {
+    const edits = samePrompt ? changed : [...changed, ["developer_instructions", prompt] as const];
+    const edited = editToml(previous, edits);
+    const back =
+      edited === undefined ? undefined : parseAgentFile(harness, edited, file.name, yaml);
+    if (edited !== undefined && canonicalJson(back) === canonicalJson(file)) return edited;
+  }
+  const { name, description, ...rest } = fields;
+  return [
+    ...(/^(?:[ \t]*#[^\n]*\n)+/.exec((previous ?? "").replace(/\r\n/g, "\n")) ?? []).map((text) =>
+      text.trimEnd(),
+    ),
     stringifyToml({ name, description }).trimEnd(),
-    literal
-      ? `developer_instructions = '''\n${prompt}\n'''`
-      : stringifyToml({ developer_instructions: prompt }).trimEnd(),
+    tomlStatement("developer_instructions", prompt),
     stringifyToml(rest),
   ]
     .join("\n")
     .trimEnd()
     .concat("\n");
+}
+
+/** `text` with only the paths in its skill block changed, or rendered anew where they are escaped. */
+export function renderSkillPaths(
+  harness: LibraryHarness,
+  file: AgentFile,
+  skillPaths: ReadonlyArray<string>,
+  yaml: Yaml,
+  text: string,
+): string {
+  const next = { ...file, skillPaths };
+  const start = text.indexOf(BLOCK_START);
+  const end = text.indexOf(BLOCK_END, start);
+  const renamed = new Map(file.skillPaths.map((from, index) => [from, skillPaths[index]!]));
+  const block = text
+    .slice(start, end)
+    .replace(/^- (.*?)([ \t\r]*)$/gm, (line, from: string, space: string) => {
+      const to = renamed.get(from.trim());
+      return to === undefined ? line : `- ${to}${space}`;
+    });
+  const edited = `${text.slice(0, start)}${block}${text.slice(end)}`;
+  return canonicalJson(parseAgentFile(harness, edited, file.name, yaml)) === canonicalJson(next)
+    ? edited
+    : renderAgentFile(harness, next, yaml, text);
 }
 
 /** The agent as its files will read back, so equal agents have equal digests. */

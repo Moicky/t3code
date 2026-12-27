@@ -469,6 +469,7 @@ const createThread = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   laptopRepo: string,
   id = threadId,
+  agentName?: string,
 ) =>
   laptopEnv.orchestrator.dispatch({
     type: "thread.create",
@@ -479,6 +480,7 @@ const createThread = (
     projectId: ProjectId.make("project:laptop"),
     title: "Flaky login test",
     modelSelection,
+    ...(agentName === undefined ? {} : { agentName }),
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
@@ -1195,6 +1197,39 @@ it.live("a thread still held to a limited link cannot be moved on until it is ad
         type: "thread.link-origin.adopt",
         commandId: CommandId.make("command:adopt:fenced"),
         threadId,
+      });
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      expect(moved.state).toBe("departed");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a thread's move is refused, leaving no thread there, when its agent is not there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, laptopRepo, threadId, "reviewer");
+
+      const refused = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain(
+        'The other machine cannot continue this thread. Agent "reviewer"',
+      );
+      const source = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(source.thread.handoff).toMatchObject({ state: "failed" });
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+
+      yield* a.orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:stop-agent"),
+        threadId,
+        agentName: null,
       });
       const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
       expect(moved.state).toBe("departed");

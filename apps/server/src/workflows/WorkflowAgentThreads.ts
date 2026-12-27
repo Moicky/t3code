@@ -239,10 +239,17 @@ const make = Effect.gen(function* () {
       }
       const agentName = input.launch?.agent;
       const launchSelection =
-        agentName === undefined || input.model !== undefined
+        agentName === undefined
           ? modelSelection
           : yield* launches
-              .agentModelSelection({ agentName, modelSelection })
+              .agentModelSelection({
+                agentName,
+                modelSelection,
+                chosen: {
+                  model: input.model !== undefined,
+                  options: input.model?.options !== undefined,
+                },
+              })
               .pipe(Effect.mapError(failed("Could not start the thread")));
       const launched = yield* launches
         .launch({

@@ -160,6 +160,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly worktreePath?: string | null;
   readonly regenerateTitle?: boolean;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
+  /** Null stops using the thread's agent. */
+  readonly agentName?: null;
   readonly expectedBranch?: string | null | undefined;
   readonly expectedEmpty?: boolean;
 }
@@ -814,6 +816,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
+      input.agentName !== undefined ||
       input.limitRecovery !== undefined
     ) {
       result = yield* dispatch({
@@ -830,6 +833,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
         ...(input.linkedPullRequest === undefined
           ? {}
           : { linkedPullRequest: input.linkedPullRequest }),
+        ...(input.agentName === undefined ? {} : { agentName: input.agentName }),
       });
     }
     if (input.modelSelection !== undefined) {

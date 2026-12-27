@@ -1,11 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  comparableCopies,
   libraryRows,
-  libraryScopeIncludes,
+  planLibraryRemoval,
+  planLibrarySave,
   planLibrarySync,
   type LibraryEnvironment,
   type LibraryRow,
 } from "@t3tools/client-runtime/agent-library-sync";
+import { translatableError } from "@t3tools/client-runtime/errors";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   LibraryInstallSkillInput,
@@ -15,10 +18,13 @@ import type {
 } from "@t3tools/contracts/agentLibrary";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { msg } from "gt-react";
 
+import { settingsScopeEnvironmentLabel } from "../components/settings/settingsScopeAxis";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useEnvironments, type EnvironmentPresentation } from "./environments";
@@ -69,7 +75,11 @@ const pageListsAtom = environmentAtomList("web-agent-library-lists", (environmen
 
 /** Every machine's agents or skills, merged by name, for the settings pages. */
 export function useAgentLibrary(kind: LibraryItemKind) {
-  const { environments } = useEnvironments();
+  const { environments: known } = useEnvironments();
+  const environments = known.map((environment) => ({
+    ...environment,
+    label: settingsScopeEnvironmentLabel(environment, known),
+  }));
   const supported = environments.filter(hasLibrary);
   const results = useAtomValue(
     pageListsAtom(environmentIdsKey(supported.map(({ environmentId }) => environmentId))),
@@ -102,11 +112,37 @@ export function useAgentLibrary(kind: LibraryItemKind) {
 
 export type AgentLibraryView = ReturnType<typeof useAgentLibrary>;
 
-/** Reads the lists again. The sync host then copies whatever changed to the other machines. */
-const refreshLibraries = (environmentIds: Iterable<EnvironmentId>) =>
-  Promise.all(
-    [...new Set(environmentIds)].map((environmentId) =>
-      executeAtomQuery(appAtomRegistry, listAtom(environmentId), { refresh: true, ...quiet }),
+const LIST_TIMEOUT_MS = 10_000;
+
+/**
+ * Reads the lists again and returns those that answered. The sync host then copies whatever
+ * changed to the other machines. A machine that drops while it is read never answers.
+ */
+const refreshLibraries = async (environmentIds: Iterable<EnvironmentId>) => {
+  const lists = await Promise.all(
+    [...new Set(environmentIds)].map(async (environmentId) => {
+      const result = await Promise.race([
+        executeAtomQuery(appAtomRegistry, listAtom(environmentId), { refresh: true, ...quiet }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), LIST_TIMEOUT_MS)),
+      ]);
+      return result?._tag === "Success" ? [{ environmentId, list: result.value }] : [];
+    }),
+  );
+  return lists.flat();
+};
+
+/** What every connected machine holds now, rather than when its list was last read. */
+const readLibraries = () =>
+  refreshLibraries(
+    [...appAtomRegistry.get(environmentPresentations.presentationsAtom)].flatMap(
+      ([environmentId, presentation]) => (hasLibrary(presentation) ? [environmentId] : []),
+    ),
+  );
+
+const changedElsewhere = (name: string) =>
+  Cause.fail(
+    translatableError(
+      msg`${{ name }} was changed on another machine in the meantime. Open it again to see the new version.`,
     ),
   );
 
@@ -134,33 +170,55 @@ const putLibraryItem = (
     quiet,
   );
 
-/**
- * Copies on machines left out of a narrower scope become private there. Otherwise their old
- * record would keep spreading the version they stopped at.
- */
-async function releaseLeftOutCopies(
-  row: LibraryRow,
-  origin: EnvironmentId,
-  scope: LibrarySyncScope,
-) {
-  const leftOut = row.copies.filter(
-    ({ environmentId, entry }) =>
-      environmentId !== origin &&
-      entry.sync !== undefined &&
-      entry.sync.scope.kind !== "machine" &&
-      !libraryScopeIncludes(scope, environmentId),
-  );
-  await Promise.all(
+/** Reads an item to edit, with its row as the machines hold it now. */
+export async function openLibraryItem(row: LibraryRow) {
+  const libraries = await readLibraries();
+  const current =
+    libraryRows(row.kind, libraries, planLibrarySync(libraries)).find(
+      ({ name }) => name === row.name,
+    ) ?? row;
+  const result = await getLibraryItem(current.newest.environmentId, row.kind, row.name);
+  return { row: current, result };
+}
+
+/** A machine whose copy could not be changed after the item itself was saved. */
+export interface LibraryCopyFailure {
+  readonly environmentId: EnvironmentId;
+  readonly cause: Cause.Cause<unknown>;
+}
+
+export interface LibraryChangeResult {
+  /** Why nothing was saved, or null. */
+  readonly failure: Cause.Cause<unknown> | null;
+  readonly copyFailures: ReadonlyArray<LibraryCopyFailure>;
+}
+
+const notSaved = (failure: Cause.Cause<unknown>): LibraryChangeResult => ({
+  failure,
+  copyFailures: [],
+});
+
+/** Makes copies on machines left out of a narrower scope private there. */
+async function releaseCopies(
+  { kind, name }: Pick<LibraryRow, "kind" | "name">,
+  { leftOut, updatedAt }: ReturnType<typeof planLibrarySave>,
+): Promise<ReadonlyArray<LibraryCopyFailure>> {
+  const released = await Promise.all(
     leftOut.map(async ({ environmentId }) => {
-      const current = await getLibraryItem(environmentId, row.kind, row.name);
-      if (current._tag === "Failure") return;
-      await putLibraryItem(environmentId, {
-        item: current.value.item,
-        scope: { kind: "machine" },
-        expectedDigest: current.value.digest,
-      });
+      const current = await getLibraryItem(environmentId, kind, name);
+      const result =
+        current._tag === "Failure"
+          ? current
+          : await putLibraryItem(environmentId, {
+              item: current.value.item,
+              scope: { kind: "machine" },
+              updatedAt,
+              expectedDigest: current.value.digest,
+            });
+      return result._tag === "Failure" ? [{ environmentId, cause: result.cause }] : [];
     }),
   );
+  return released.flat();
 }
 
 /** Saves an edit on one machine. `row` is the item as it was, or null for a new one. */
@@ -170,71 +228,90 @@ export async function saveLibraryItem(input: {
   readonly item: LibraryItem;
   readonly scope: LibrarySyncScope;
   readonly expectedDigest: string | null;
-}) {
-  const { row, origin, item, scope, expectedDigest } = input;
-  const result = await putLibraryItem(origin, { item, scope, expectedDigest });
-  if (result._tag === "Success" && row !== null) await releaseLeftOutCopies(row, origin, scope);
-  await refreshLibraries([origin, ...(row?.copies.map((copy) => copy.environmentId) ?? [])]);
-  return result;
-}
-
-/** The scope of the version saved last among the synced copies. */
-const sharedScope = (row: LibraryRow): LibrarySyncScope =>
-  row.copies
-    .flatMap(({ entry }) => (entry.sync && entry.sync.scope.kind !== "machine" ? [entry.sync] : []))
-    .toSorted((left, right) => (left.updatedAt > right.updatedAt ? -1 : 1))[0]?.scope ?? {
-    kind: "all",
+}): Promise<LibraryChangeResult> {
+  const { row, origin, item, expectedDigest } = input;
+  const id = {
+    kind: item.kind,
+    name: item.kind === "agent" ? item.agent.name : item.skill.name,
   };
-
-/** The copies a conflict is between: those that should all be the same. */
-export const conflictingCopies = (row: LibraryRow) => {
-  const scope = sharedScope(row);
-  return row.copies.filter(
-    ({ environmentId, entry }) =>
-      entry.problem === undefined && libraryScopeIncludes(scope, environmentId),
-  );
-};
+  const libraries = await readLibraries();
+  const plan = planLibrarySave(libraries, { ...id, row, origin, scope: input.scope }, Date.now());
+  if (plan.changed) return notSaved(changedElsewhere(id.name));
+  const { scope, updatedAt } = plan;
+  const saved = await putLibraryItem(origin, { item, scope, updatedAt, expectedDigest });
+  const copyFailures = saved._tag === "Success" ? await releaseCopies(id, plan) : [];
+  await refreshLibraries([origin, ...plan.leftOut.map((copy) => copy.environmentId)]);
+  return { failure: saved._tag === "Failure" ? saved.cause : null, copyFailures };
+}
 
 /** Makes one machine's version the newest and replaces the others, hand edits included. */
 export async function keepLibraryVersion(
   row: LibraryRow,
+  writable: ReadonlySet<EnvironmentId>,
   origin: EnvironmentId,
   item: LibraryItem,
   digest: string,
-) {
-  const scope = sharedScope(row);
-  const kept = await putLibraryItem(origin, { item, scope, expectedDigest: digest });
-  let result = kept;
-  if (kept._tag === "Success") {
-    const { updatedAt } = kept.value.sync;
-    const others = await Promise.all(
-      conflictingCopies(row)
-        .filter(({ environmentId }) => environmentId !== origin)
-        .map(({ environmentId, entry }) =>
-          putLibraryItem(environmentId, { item, scope, updatedAt, expectedDigest: entry.digest }),
-        ),
-    );
-    result = others.find((other) => other._tag === "Failure") ?? kept;
-  }
+): Promise<LibraryChangeResult> {
+  const { kind, name } = row;
+  const plan = planLibrarySave(
+    await readLibraries(),
+    { kind, name, row, origin, scope: row.scope ?? { kind: "all" } },
+    Date.now(),
+  );
+  if (plan.changed) return notSaved(changedElsewhere(name));
+  const { scope, updatedAt } = plan;
+  const kept = await putLibraryItem(origin, { item, scope, updatedAt, expectedDigest: digest });
+  const others = await Promise.all(
+    comparableCopies(row, writable)
+      .filter(
+        ({ environmentId }) =>
+          kept._tag === "Success" && scope.kind !== "machine" && environmentId !== origin,
+      )
+      .map(async ({ environmentId, entry }) => {
+        const result = await putLibraryItem(environmentId, {
+          item,
+          scope,
+          updatedAt,
+          expectedDigest: entry.digest,
+        });
+        return result._tag === "Failure" ? [{ environmentId, cause: result.cause }] : [];
+      }),
+  );
   await refreshLibraries(row.copies.map((copy) => copy.environmentId));
-  return result;
+  return { failure: kept._tag === "Failure" ? kept.cause : null, copyFailures: others.flat() };
 }
 
-/** Removes every copy this client can reach. Returns the first failure, or null. */
-export async function removeLibraryItem(row: LibraryRow, writable: ReadonlySet<EnvironmentId>) {
-  const copies = row.copies.filter(({ environmentId }) => writable.has(environmentId));
-  const results = await Promise.all(
-    copies.map(({ environmentId, entry }) =>
-      runAtomCommand(
-        appAtomRegistry,
-        serverEnvironment.agentLibraryRemove,
-        { environmentId, input: { kind: row.kind, name: row.name, expectedDigest: entry.digest } },
-        quiet,
+/**
+ * Removes every copy this client can reach, or none while an agent still names the skill.
+ * `usersText` names those agents and their machines. Returns the first failure, or null.
+ */
+export async function removeLibraryItem(
+  row: LibraryRow,
+  writable: ReadonlySet<EnvironmentId>,
+  usersText: (users: ReturnType<typeof planLibraryRemoval>["users"]) => string,
+): Promise<Cause.Cause<unknown> | null> {
+  const { changed, users, removals } = planLibraryRemoval(
+    await readLibraries(),
+    row,
+    writable,
+    Date.now(),
+  );
+  if (changed) return changedElsewhere(row.name);
+  if (users.length > 0) {
+    return Cause.fail(
+      translatableError(
+        msg`${{ name: row.name }} is still in use: ${{ agents: usersText(users) }}. Take it off these agents first.`,
       ),
+    );
+  }
+  const results = await Promise.all(
+    removals.map((removal) =>
+      runAtomCommand(appAtomRegistry, serverEnvironment.agentLibraryRemove, removal, quiet),
     ),
   );
-  await refreshLibraries(copies.map(({ environmentId }) => environmentId));
-  return results.find((result) => result._tag === "Failure") ?? null;
+  await refreshLibraries(removals.map(({ environmentId }) => environmentId));
+  const failed = results.find((result) => result._tag === "Failure");
+  return failed?._tag === "Failure" ? failed.cause : null;
 }
 
 export const inspectSkillSource = (environmentId: EnvironmentId, source: string) =>
@@ -245,26 +322,59 @@ export const inspectSkillSource = (environmentId: EnvironmentId, source: string)
     quiet,
   );
 
-/** Installs one after another and stops at the first failure, which it returns, or null. */
+/** Installs one after another and stops at the first failure. `row` is the skill it replaces. */
 export async function installSkills(
   environmentId: EnvironmentId,
-  skills: ReadonlyArray<LibraryInstallSkillInput>,
-) {
-  let failure = null;
-  for (const input of skills) {
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.agentLibraryInstallSkill,
-      { environmentId, input },
-      quiet,
+  skills: ReadonlyArray<LibraryInstallSkillInput & { readonly row: LibraryRow | null }>,
+): Promise<LibraryChangeResult> {
+  const libraries = await readLibraries();
+  const copyFailures: LibraryCopyFailure[] = [];
+  const touched = new Set([environmentId]);
+  let failure: LibraryChangeResult["failure"] = null;
+  for (const { row, ...input } of skills) {
+    const id = { kind: "skill" as const, name: input.name };
+    const plan = planLibrarySave(
+      libraries,
+      { ...id, row, origin: environmentId, scope: input.scope },
+      Date.now(),
     );
-    if (result._tag === "Failure") {
-      failure = result;
+    if (plan.changed) {
+      failure = changedElsewhere(input.name);
       break;
     }
+    const { scope, updatedAt } = plan;
+    const installed = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.agentLibraryInstallSkill,
+      { environmentId, input: { ...input, scope } },
+      quiet,
+    );
+    if (installed._tag === "Failure") {
+      failure = installed.cause;
+      break;
+    }
+    // The server stamps an install by its own clock, which may be behind the version it replaces.
+    if (installed.value.sync.updatedAt < updatedAt) {
+      const current = await getLibraryItem(environmentId, id.kind, id.name);
+      const stamped =
+        current._tag === "Failure"
+          ? current
+          : await putLibraryItem(environmentId, {
+              item: current.value.item,
+              scope,
+              updatedAt,
+              expectedDigest: current.value.digest,
+            });
+      if (stamped._tag === "Failure") {
+        failure = stamped.cause;
+        break;
+      }
+    }
+    copyFailures.push(...(await releaseCopies(id, plan)));
+    for (const copy of plan.leftOut) touched.add(copy.environmentId);
   }
-  await refreshLibraries([environmentId]);
-  return failure;
+  await refreshLibraries(touched);
+  return { failure, copyFailures };
 }
 
 export const checkSkillUpdates = (environmentId: EnvironmentId) =>

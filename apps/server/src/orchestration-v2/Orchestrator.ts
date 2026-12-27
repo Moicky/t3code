@@ -6337,6 +6337,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       workspaceChanged =
         command.worktreePath !== undefined && command.worktreePath !== thread.worktreePath;
     }
+    // Clearing keeps null: a session opened as the agent has to be told it no longer is one.
+    const agentStops =
+      command.type === "thread.metadata.update" &&
+      command.agentName === null &&
+      thread.agentName != null;
     // A repaired project folder keeps the thread's path fields, but live sessions still run in the old folder.
     const workspaceSessionsDetach = workspaceChanged || command.type === "thread.workspace.move";
     const toolOverridesChanged =
@@ -6344,6 +6349,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
     const needsProviderState =
       toolOverridesChanged ||
+      agentStops ||
       command.type === "thread.runtime-mode.set" ||
       command.type === "thread.model-selection.set" ||
       command.type === "provider.switch" ||
@@ -6411,7 +6417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   (session) => !session.capabilities.sessions.supportsRuntimeModeSwitchInSession,
                 )
                 .map((session) => session.id)
-            : toolOverridesChanged
+            : toolOverridesChanged || agentStops
               ? (providerContext?.providerSessions ?? []).map((session) => session.id)
               : (providerSwitchPlan?.releaseProviderSessionIds ?? []),
     );
@@ -6434,7 +6440,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : command.type === "thread.metadata.update" &&
               command.expectedWorktreePath === undefined &&
               command.continuation === undefined
-            ? "switch worktrees"
+            ? agentStops && !workspaceChanged
+              ? "stop using its agent"
+              : "switch worktrees"
             : undefined;
       // A thread can keep another provider's idle session bound; only the active run's own matters.
       if (
@@ -6475,18 +6483,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const now = yield* DateTime.now;
-    if (toolOverridesChanged) {
+    if (toolOverridesChanged || agentStops) {
       const projection = yield* loadProjectionForCommand(
         command,
         ["runs", "runtimeRequests"],
         UNFINISHED_WORK_RECORD_FILTER,
       );
-      // A session's tools are fixed when it opens, and replacing it would end the run.
+      // A session's tools and agent are fixed when it opens, and replacing it would end the run.
       if (threadHasUnfinishedWork(projection)) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Tools can change once the thread's current work finishes.",
+          cause: agentStops
+            ? "The thread can stop using its agent once its current work finishes."
+            : "Tools can change once the thread's current work finishes.",
         });
       }
     }
@@ -6847,6 +6857,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
+            ...(agentStops ? { agentName: null } : {}),
             ...(command.linkedPullRequest === undefined
               ? {}
               : {
@@ -7602,7 +7613,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                           ? "Runtime mode changed."
                           : command.type === "thread.tool-overrides.set"
                             ? "Tools changed."
-                            : "Provider or model selection changed.",
+                            : agentStops
+                              ? "Agent changed."
+                              : "Provider or model selection changed.",
               },
             });
             const pendingEffect = {
@@ -7623,7 +7636,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                           ? "Runtime mode changed."
                           : command.type === "thread.tool-overrides.set"
                             ? "Tools changed."
-                            : "Provider or model selection changed.",
+                            : agentStops
+                              ? "Agent changed."
+                              : "Provider or model selection changed.",
                 // Terminal detaches revoke MCP credentials; reattachments need other detach reasons to preserve them.
                 ...(command.type === "thread.archive" ? { revokeMcpCredential: true } : {}),
               },

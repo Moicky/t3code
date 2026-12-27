@@ -403,14 +403,15 @@ const make = Effect.gen(function* () {
           projectId,
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-          // Only the peer can read the agent there, so it takes the agent's model.
+          // Only the peer can read the agent there, so it fills in the agent's model and effort.
           ...(input.agent === undefined
             ? {}
             : {
                 agent: input.agent,
-                ...(target.model === undefined && target.options === undefined
-                  ? { useAgentModel: true }
-                  : {}),
+                chosenForAgent: {
+                  model: target.model !== undefined,
+                  options: target.options !== undefined,
+                },
               }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),

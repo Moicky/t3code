@@ -43,6 +43,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import { ChosenSelectionParts } from "../../../orchestration-v2/ThreadAgent.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -246,8 +247,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
-    /** Set by a linked environment that chose no model: the agent's own replaces `modelSelection`. */
-    useAgentModel: Schema.optional(Schema.Boolean),
+    /** Set by a linked environment: what its caller chose. The agent here fills in the rest. */
+    chosenForAgent: Schema.optional(ChosenSelectionParts),
   }),
   success: Schema.Struct({
     threadId: ThreadId,
@@ -282,6 +283,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   dependencies: [
     ...shared.dependencies,
     ThreadImportService.ThreadImportService,
+    ThreadLaunchService.ThreadLaunchService,
     ProviderRegistry.ProviderRegistry,
     HandoffImport.HandoffImport,
     ManagedProjectFolders.ManagedProjectFolders,

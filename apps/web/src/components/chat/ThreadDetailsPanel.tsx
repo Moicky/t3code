@@ -38,6 +38,7 @@ import {
   THREAD_DETAILS_ITEMS,
   type ThreadDetailsBlockId,
 } from "./threadDetailsItems";
+import { ThreadDetailsAgentRow } from "./ThreadDetailsAgentRow";
 import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
@@ -366,6 +367,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         };
         return (
           <>
+            <ThreadDetailsAgentRow threadRef={activeThreadRef} />
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} />
 

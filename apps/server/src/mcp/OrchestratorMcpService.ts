@@ -2423,7 +2423,7 @@ const make = Effect.gen(function* () {
         `Provider instance ${instanceId} is not registered.`,
       );
     }
-    const agent = yield* resolveAgent({ driverKind: provider.driver, name }).pipe(
+    const agent = yield* resolveAgent({ driverKind: provider.driver, instanceId, name }).pipe(
       Effect.mapError((error) => failure("invalid_request", error.message)),
     );
     return { provider, agent };

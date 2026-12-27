@@ -64,7 +64,7 @@ describe("Spec: Provider turn startup", () => {
   );
 
   it.effect(
-    "fails the turn, without a provider call, when the thread's agent is not defined",
+    "fails the turn when the thread's agent is not defined, until the thread stops using it",
     () => {
       const thread = Thread.ref("missing-agent");
       return story(
@@ -78,6 +78,16 @@ describe("Spec: Provider turn startup", () => {
             'Agent "reviewer" is not defined for Codex in this environment.',
           );
         }),
+
+        Story.when(Thread.updateMetadata(thread, { agentName: null })),
+        Story.when(Thread.send(thread, "Go on without it")),
+        Story.call(Provider.startTurn, { threadId: thread, text: /Go on without it$/ }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.runs(thread, ["failed", "running"]),
+        Story.projection(thread, (projection) => assert.isNull(projection.thread.agentName)),
+        Story.when(Thread.updateMetadata(thread, { agentName: null })),
+        Story.runs(thread, ["failed", "running"]),
       );
     },
   );
