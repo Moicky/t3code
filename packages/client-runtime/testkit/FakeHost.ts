@@ -83,6 +83,7 @@ export class FakeWebSocket {
   static readonly CLOSED = 3;
 
   readyState = FakeWebSocket.CONNECTING;
+  bufferedAmount = 0;
   readonly sent: Array<string> = [];
   readonly url: string;
   readonly headers: Readonly<Record<string, string>> | undefined;

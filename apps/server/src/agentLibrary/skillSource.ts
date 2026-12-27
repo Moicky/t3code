@@ -18,14 +18,7 @@ import * as Schema from "effect/Schema";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { parseFrontmatter, type Yaml } from "./agentFiles.ts";
-import {
-  isIgnoredSkillFile,
-  isSkillFilePath,
-  MAX_SKILL_BYTES,
-  MAX_SKILL_FILES,
-  normalizeSkillFiles,
-  TOO_LARGE,
-} from "./skillFiles.ts";
+import { isIgnoredSkillFile, isSkillFilePath, normalizeSkillFiles } from "./skillFiles.ts";
 
 /** Where `owner/repo` is fetched from. Tests point it at a folder. */
 export const GitHubUrl = Context.Reference<string>("t3/agentLibrary/skillSource/GitHubUrl", {
@@ -310,8 +303,7 @@ export const makeSkillSource = Effect.fn("makeSkillSource")(function* (yaml: Yam
     const candidates = folders
       // A SKILL.md inside another skill is that skill's material.
       .filter((folder) => !folders.some((other) => other !== "" && folder.startsWith(`${other}/`)))
-      .map((folder) => ({ folder, files: filesIn(snapshot, folder) }))
-      .filter(({ files }) => files.length <= MAX_SKILL_FILES);
+      .map((folder) => ({ folder, files: filesIn(snapshot, folder) }));
     const sizes = yield* snapshot.sizes(
       candidates.flatMap(({ files }) =>
         files.filter((file) => file.mode !== "160000").map((file) => file.oid),
@@ -320,13 +312,9 @@ export const makeSkillSource = Effect.fn("makeSkillSource")(function* (yaml: Yam
     const manifestOf = (candidate: (typeof candidates)[number]) =>
       candidate.files.find((file) => relativeTo(candidate.folder, file.path) === "SKILL.md")?.oid ??
       "";
-    const small = candidates.filter(
-      ({ files }) =>
-        files.reduce((total, file) => total + (sizes.get(file.oid) ?? 0), 0) <= MAX_SKILL_BYTES,
-    );
-    const manifests = yield* snapshot.contents(small.map(manifestOf));
+    const manifests = yield* snapshot.contents(candidates.map(manifestOf));
     const skills = new Map<string, LibrarySourceSkill>();
-    for (const candidate of small) {
+    for (const candidate of candidates) {
       const fields = parseFrontmatter(
         yaml,
         manifests.get(manifestOf(candidate))?.toString("utf8") ?? "",
@@ -374,13 +362,8 @@ export const makeSkillSource = Effect.fn("makeSkillSource")(function* (yaml: Yam
       return yield* refuse("The skill's folder is not what was inspected. Look at it again.");
     }
     const entries = filesIn(snapshot, source.path);
-    if (entries.length > MAX_SKILL_FILES) return yield* refuse(TOO_LARGE);
     if (entries.some((entry) => entry.mode === "160000")) {
       return yield* refuse("The skill contains a Git submodule, which T3 Code does not install.");
-    }
-    const sizes = yield* snapshot.sizes(entries.map((entry) => entry.oid));
-    if ([...sizes.values()].reduce((total, size) => total + size, 0) > MAX_SKILL_BYTES) {
-      return yield* refuse(TOO_LARGE);
     }
     const contents = yield* snapshot.contents(entries.map((entry) => entry.oid));
     const files: Array<LibrarySkillFile> = [];

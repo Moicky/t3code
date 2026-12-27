@@ -1,4 +1,9 @@
-import { comparableCopies, type LibraryRow } from "@t3tools/client-runtime/agent-library-sync";
+import {
+  comparableCopies,
+  differingCopies,
+  newerElsewhere,
+  type LibraryRow,
+} from "@t3tools/client-runtime/agent-library-sync";
 import { libraryItemText } from "@t3tools/client-runtime/agent-library-form";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import type {
@@ -8,16 +13,18 @@ import type {
 } from "@t3tools/contracts/agentLibrary";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type * as Cause from "effect/Cause";
-import { T, useGT, useLocale, useMessages } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { Trash2Icon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
 import {
   getLibraryItem,
   keepLibraryVersion,
+  keepSkillCopy,
   openLibraryItem,
   removeLibraryItem,
   type AgentLibraryView,
+  type LibraryChangeResult,
   type LibraryCopyFailure,
 } from "../../state/agentLibrary";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -194,6 +201,12 @@ function useRowState(row: LibraryRow, library: AgentLibraryView) {
   for (const { environmentId, entry } of row.copies) {
     if (entry.problem !== undefined) {
       details.push(`${labelIn(library, environmentId)}: ${entry.problem}`);
+    } else if ("copies" in entry && entry.copies !== undefined) {
+      const machine = labelIn(library, environmentId);
+      const folders = list(entry.copies.map(({ folder }) => folder));
+      details.push(
+        gt`${{ machine }} has the same files in ${{ folders }}. Editing the skill makes them one copy.`,
+      );
     }
   }
   const { scope } = row;
@@ -253,7 +266,7 @@ export function LibraryItemRow({
   const { badge, details } = useRowState(row, library);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [versions, setVersions] = useState<ReadonlyArray<ItemVersion> | null>(null);
+  const [comparison, setComparison] = useState<Comparison | null>(null);
   const { writable } = library;
   const { newest, name, kind } = row;
   const machines = list(row.copies.map(({ environmentId }) => labelIn(library, environmentId)));
@@ -262,6 +275,9 @@ export function LibraryItemRow({
     writable.size > 0 &&
     row.conflicts.some(({ reason }) => !REASONS_TO_FIX_FIRST.has(reason)) &&
     comparableCopies(row, writable).length > 0;
+  const split = row.copies.find(
+    ({ environmentId, entry }) => writable.has(environmentId) && differingCopies(entry).length > 0,
+  );
 
   const edit = async () => {
     setBusy(true);
@@ -275,22 +291,52 @@ export function LibraryItemRow({
     const byDigest = Map.groupBy(comparableCopies(row, writable), ({ entry }) => entry.digest);
     const loaded = await Promise.all(
       [...byDigest.values()].map(async (copies) => ({
-        environmentId: copies[0]!.environmentId,
-        machines: list(copies.map(({ environmentId }) => labelIn(library, environmentId))),
+        title: list(copies.map(({ environmentId }) => labelIn(library, environmentId))),
+        keep: ({ item, digest }: LibraryGetResult) =>
+          keepLibraryVersion(row, writable, copies[0]!.environmentId, item, digest),
         result: await getLibraryItem(copies[0]!.environmentId, kind, name),
       })),
     );
+    compare(loaded, null);
+  };
+  const reviewSplit = async (copy: LibraryRow["copies"][number]) => {
+    setBusy(true);
+    const byDigest = Map.groupBy(differingCopies(copy.entry), ({ digest }) => digest);
+    const newer = newerElsewhere(row, copy.entry);
+    const loaded = await Promise.all([
+      ...[...byDigest].map(async ([digest, folders]) => ({
+        title: list(folders.map(({ folder }) => folder)),
+        keep: ({ item }: LibraryGetResult) => keepSkillCopy(row, copy, item, digest),
+        result: await getLibraryItem(copy.environmentId, kind, name, folders[0]!.folder),
+      })),
+      ...(newer === undefined || byDigest.has(newer.entry.digest) ? [] : [newer]).map(
+        async ({ environmentId }) => ({
+          title: labelIn(library, environmentId),
+          keep: ({ item, digest }: LibraryGetResult) => keepSkillCopy(row, copy, item, digest),
+          result: await getLibraryItem(environmentId, kind, name),
+        }),
+      ),
+    ]);
+    compare(loaded, labelIn(library, copy.environmentId));
+  };
+  const compare = (
+    loaded: ReadonlyArray<
+      Omit<ItemVersion, "value"> & { readonly result: Awaited<ReturnType<typeof getLibraryItem>> }
+    >,
+    machine: string | null,
+  ) => {
     setBusy(false);
     const failed = loaded.find(({ result }) => result._tag === "Failure")?.result;
     if (failed?._tag === "Failure") {
       showFailure(failed.cause);
       return;
     }
-    setVersions(
-      loaded.flatMap(({ result, ...version }) =>
-        result._tag === "Success" ? [{ ...version, ...result.value }] : [],
+    setComparison({
+      machine,
+      versions: loaded.flatMap(({ result, ...version }) =>
+        result._tag === "Success" ? [{ ...version, value: result.value }] : [],
       ),
-    );
+    });
   };
 
   return (
@@ -316,8 +362,13 @@ export function LibraryItemRow({
         control={
           <>
             {actions}
-            {canReview ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void review()}>
+            {canReview || split !== undefined ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void (split === undefined ? review() : reviewSplit(split))}
+              >
                 <T>Compare</T>
               </Button>
             ) : null}
@@ -370,18 +421,18 @@ export function LibraryItemRow({
         />
       ) : null}
       <Dialog
-        open={versions !== null}
+        open={comparison !== null}
         onOpenChange={(open) => {
-          if (!open) setVersions(null);
+          if (!open) setComparison(null);
         }}
       >
         <DialogPopup className="max-w-5xl">
-          {versions === null ? null : (
+          {comparison === null ? null : (
             <VersionComparison
-              row={row}
+              name={name}
               library={library}
-              versions={versions}
-              onClose={() => setVersions(null)}
+              comparison={comparison}
+              onClose={() => setComparison(null)}
             />
           )}
         </DialogPopup>
@@ -390,34 +441,36 @@ export function LibraryItemRow({
   );
 }
 
-interface ItemVersion extends LibraryGetResult {
-  readonly environmentId: EnvironmentId;
-  readonly machines: string;
+interface ItemVersion {
+  /** The machines or folders that hold it. */
+  readonly title: string;
+  readonly value: LibraryGetResult;
+  readonly keep: (value: LibraryGetResult) => Promise<LibraryChangeResult>;
+}
+
+interface Comparison {
+  /** The one machine whose folders are compared, or null when it is between machines. */
+  readonly machine: string | null;
+  readonly versions: ReadonlyArray<ItemVersion>;
 }
 
 function VersionComparison({
-  row,
+  name,
   library,
-  versions,
+  comparison: { machine, versions },
   onClose,
 }: {
-  readonly row: LibraryRow;
+  readonly name: string;
   readonly library: AgentLibraryView;
-  readonly versions: ReadonlyArray<ItemVersion>;
+  readonly comparison: Comparison;
   readonly onClose: () => void;
 }) {
   const showFailure = useShowFailure();
   const showCopyFailures = useShowCopyFailures(library);
   const [saving, setSaving] = useState(false);
-  const keep = async ({ environmentId, item, digest }: ItemVersion) => {
+  const keep = async (version: ItemVersion) => {
     setSaving(true);
-    const { failure, copyFailures } = await keepLibraryVersion(
-      row,
-      library.writable,
-      environmentId,
-      item,
-      digest,
-    );
+    const { failure, copyFailures } = await version.keep(version.value);
     setSaving(false);
     if (failure !== null) {
       showFailure(failure);
@@ -429,20 +482,27 @@ function VersionComparison({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{row.name}</DialogTitle>
+        <DialogTitle>{name}</DialogTitle>
         <DialogDescription>
-          <T>
-            The files differ between machines, so syncing stopped. The version you keep replaces the
-            others.
-          </T>
+          {machine === null ? (
+            <T>
+              The files differ between machines, so syncing stopped. The version you keep replaces
+              the others.
+            </T>
+          ) : (
+            <T>
+              <Var>{machine}</Var> has separate copies of this skill, and their files differ. The
+              version you keep replaces the others and works in the same tools.
+            </T>
+          )}
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
         <div className="grid gap-4 md:auto-cols-fr md:grid-flow-col">
           {versions.map((version) => (
-            <section key={version.digest} className="grid min-w-0 content-start gap-2">
+            <section key={version.title} className="grid min-w-0 content-start gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="min-w-0 text-sm font-medium">{version.machines}</h3>
+                <h3 className="min-w-0 text-sm font-medium wrap-anywhere">{version.title}</h3>
                 <Button size="sm" disabled={saving} onClick={() => void keep(version)}>
                   <T>Keep this version</T>
                 </Button>
@@ -451,7 +511,7 @@ function VersionComparison({
                 dir="ltr"
                 className="max-h-96 overflow-auto rounded-md border bg-muted/30 p-3 text-xs whitespace-pre-wrap wrap-anywhere"
               >
-                {libraryItemText(version.item)}
+                {libraryItemText(version.value.item)}
               </pre>
             </section>
           ))}

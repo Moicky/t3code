@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   comparableCopies,
+  keepCopyRecord,
   libraryRows,
   planLibraryRemoval,
   planLibrarySave,
@@ -146,11 +147,16 @@ const changedElsewhere = (name: string) =>
     ),
   );
 
-export const getLibraryItem = (environmentId: EnvironmentId, kind: LibraryItemKind, name: string) =>
+export const getLibraryItem = (
+  environmentId: EnvironmentId,
+  kind: LibraryItemKind,
+  name: string,
+  copy?: string,
+) =>
   runAtomCommand(
     appAtomRegistry,
     serverEnvironment.agentLibraryGet,
-    { environmentId, input: { kind, name } },
+    { environmentId, input: { kind, name, ...(copy === undefined ? {} : { copy }) } },
     quiet,
   );
 
@@ -279,6 +285,22 @@ export async function keepLibraryVersion(
   );
   await refreshLibraries(row.copies.map((copy) => copy.environmentId));
   return { failure: kept._tag === "Failure" ? kept.cause : null, copyFailures: others.flat() };
+}
+
+/** Replaces a skill's separate folders on one machine with the version whose digest is `digest`. */
+export async function keepSkillCopy(
+  row: LibraryRow,
+  { environmentId, entry }: LibraryRow["copies"][number],
+  item: LibraryItem,
+  digest: string,
+): Promise<LibraryChangeResult> {
+  const kept = await putLibraryItem(environmentId, {
+    item,
+    ...keepCopyRecord(row, entry, digest),
+    expectedDigest: entry.digest,
+  });
+  await refreshLibraries([environmentId]);
+  return { failure: kept._tag === "Failure" ? kept.cause : null, copyFailures: [] };
 }
 
 /**

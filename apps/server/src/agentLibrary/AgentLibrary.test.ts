@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Spells out the digest other versions compute.
+import * as NodeCrypto from "node:crypto";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { LibraryAgent, LibraryHarness, LibrarySkill } from "@t3tools/contracts/agentLibrary";
@@ -278,6 +281,102 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
       yield* library.remove({ kind: "skill", name: "mine", expectedDigest: digest });
       assert.isFalse(yield* exists(".claude/skills/mine"));
       assert.isTrue(yield* exists("work/mine/SKILL.md"));
+    }),
+  );
+
+  it.effect("deletes a skill of any size or state, but no Git checkout", () =>
+    Effect.gen(function* () {
+      const { fs, library, at, write, exists } = yield* setup;
+      yield* write(".agents/skills/huge/SKILL.md", "Look.\n");
+      yield* fs.writeFile(at(".agents/skills/huge/model.bin"), new Uint8Array(6 * 1024 * 1024));
+      yield* write(".claude/skills/odd/SKILL.md", "Look.\n");
+      yield* fs.symlink(at("nowhere"), at(".claude/skills/odd/gone.md"));
+      yield* write(".claude/skills/locked/SKILL.md", "Look.\n");
+      yield* fs.chmod(at(".claude/skills/locked/SKILL.md"), 0);
+      yield* write(".claude/skills/nested/SKILL.md", "Look.\n");
+      yield* write(".claude/skills/nested/vendor/.git/HEAD", "ref: refs/heads/main\n");
+      yield* write(".claude/skills/split/SKILL.md", "One.\n");
+      yield* write(".codex/skills/split/SKILL.md", "Two.\n");
+      yield* write(".claude/skills/mine/SKILL.md", "Look.\n");
+      yield* write(".claude/skills/mine/.git/HEAD", "ref: refs/heads/main\n");
+      const { skills } = yield* library.list;
+      assert.deepStrictEqual(
+        skills.map(({ name, problem }) => [name, problem !== undefined]),
+        [
+          ["huge", false],
+          ["locked", true],
+          ["mine", true],
+          ["nested", true],
+          ["odd", true],
+          ["split", true],
+        ],
+      );
+      for (const { name, digest } of skills) {
+        const removal = library.remove({ kind: "skill", name, expectedDigest: digest });
+        if (name === "mine") assert.strictEqual((yield* Effect.flip(removal)).reason, "read-only");
+        else yield* removal;
+      }
+      assert.deepStrictEqual(
+        (yield* library.list).skills.map(({ name }) => name),
+        ["mine"],
+      );
+      assert.isFalse(yield* exists(".codex/skills/split"));
+      assert.isTrue(yield* exists(".claude/skills/mine/.git/HEAD"));
+    }),
+  );
+
+  it.effect("makes separate copies one, choosing between them only when they differ", () =>
+    Effect.gen(function* () {
+      const { fs, library, at, write, read, putSkill } = yield* setup;
+      const places = [".agents/skills/review", ".claude/skills/review", ".codex/skills/review"];
+      for (const place of places) yield* write(`${place}/SKILL.md`, "Same.\n");
+      const entryOf = Effect.map(library.list, ({ skills }) => skills[0]!);
+      yield* fs.chmod(at(".claude/skills/review/SKILL.md"), 0o600);
+      const same = yield* entryOf;
+      assert.isUndefined(same.problem);
+      assert.strictEqual(same.copies?.length, 3);
+      // Machines on other versions compare this digest, so its form cannot change.
+      assert.strictEqual(
+        same.digest,
+        NodeCrypto.createHash("sha256")
+          .update(
+            `{"files":[{"contentBase64":"${base64("Same.\n")}","path":"SKILL.md"}],"harnesses":["claude","codex"],"kind":"skill","name":"review"}`,
+          )
+          .digest("hex"),
+      );
+
+      yield* write(".claude/skills/review/SKILL.md", "Mine.\n");
+      const split = yield* entryOf;
+      assert.include(split.problem ?? "", "they differ");
+      const chosen = split.copies?.find(({ folder }) => folder.includes(".claude"));
+      const stale = yield* Effect.flip(putSkill({ harnesses: split.harnesses }, same.digest));
+      assert.strictEqual(stale.reason, "changed");
+      const { item } = yield* library.get({
+        kind: "skill",
+        name: "review",
+        copy: chosen?.folder ?? "",
+      });
+      assert(item.kind === "skill");
+      const kept = yield* library.put({
+        item,
+        scope: { kind: "machine" },
+        expectedDigest: split.digest,
+      });
+      assert.strictEqual(kept.digest, chosen?.digest);
+      const { problem, copies, digest } = yield* entryOf;
+      assert.deepStrictEqual([problem, copies, digest], [undefined, undefined, kept.digest]);
+      assert.strictEqual(yield* read(".agents/skills/review/SKILL.md"), "Mine.\n");
+      assert.strictEqual(
+        yield* fs.realPath(at(".claude/skills/review")),
+        at(".agents/skills/review"),
+      );
+      const { mode } = yield* fs.stat(at(".agents/skills/review/SKILL.md"));
+      assert.strictEqual(mode & 0o777, 0o600);
+
+      yield* write(".codex/skills/review/SKILL.md", "Mine.\n");
+      assert.strictEqual((yield* entryOf).copies?.length, 2);
+      yield* library.put({ item, scope: { kind: "machine" }, expectedDigest: kept.digest });
+      assert.isUndefined((yield* entryOf).copies);
     }),
   );
 

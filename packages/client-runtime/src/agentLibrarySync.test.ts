@@ -12,7 +12,9 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   executeLibrarySync,
+  keepCopyRecord,
   libraryRows,
+  newerElsewhere,
   planLibraryRemoval,
   planLibrarySave,
   planLibrarySync,
@@ -257,6 +259,19 @@ describe("editing a shared item", () => {
   const lint = { kind: "skill", name: "lint" } as const;
   const rowOf = (environments: ReadonlyArray<LibraryEnvironment>) =>
     libraryRows("skill", environments, planLibrarySync(environments))[0]!;
+
+  it("offers a newer version from another machine beside separate copies", () => {
+    const split = skill("lint", "both", { ...synced(T1, "l1"), problem: "They differ." });
+    const row = rowOf([
+      environment(A, { skills: [split] }),
+      environment(B, { skills: [skill("lint", "l2", synced(T2, "l2"))] }),
+    ]);
+    expect(newerElsewhere(row, split)?.environmentId).toBe(B);
+    // Keeping it is no edit; keeping a folder is one, which then replaces the newer version too.
+    expect(keepCopyRecord(row, split, "l2")).toEqual({ scope: ALL, updatedAt: T2 });
+    expect(keepCopyRecord(row, split, "l1")).toEqual({ scope: ALL });
+    expect(newerElsewhere(rowOf([environment(A, { skills: [split] })]), split)).toBeUndefined();
+  });
 
   it.effect("narrows to one machine for good, whoever was away", () =>
     Effect.gen(function* () {

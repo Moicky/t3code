@@ -1,11 +1,6 @@
 /** Rules every skill's files keep, wherever they come from. */
 import type { LibrarySkillFile } from "@t3tools/contracts/agentLibrary";
 
-export const MAX_SKILL_FILES = 500;
-export const MAX_SKILL_BYTES = 5 * 1024 * 1024;
-
-export const TOO_LARGE = `It has more than ${MAX_SKILL_FILES} files or ${MAX_SKILL_BYTES / 1024 / 1024} MiB.`;
-
 /** Folders T3 Code keeps for a moment while it changes files. */
 export const LEFTOVER_PREFIX = ".t3-library-";
 
@@ -30,28 +25,35 @@ export const isSkillFilePath = (file: string) =>
 export const badPath = (file: string) =>
   `The file path ${JSON.stringify(file)} is not allowed in a skill.`;
 
+/** Why a skill cannot be made of files with these paths. */
+export function skillPathsProblem(paths: ReadonlyArray<string>): string | undefined {
+  const seen = new Set<string>();
+  for (const file of paths) {
+    if (!isSkillFilePath(file)) return badPath(file);
+    // macOS and Windows would write two such files over each other.
+    const key = file.toLowerCase();
+    if (seen.has(key)) return `It has ${file} twice.`;
+    seen.add(key);
+  }
+  return paths.includes("SKILL.md") ? undefined : "It has no SKILL.md.";
+}
+
+export const byPath = (a: { readonly path: string }, b: { readonly path: string }) =>
+  a.path < b.path ? -1 : 1;
+
 /** The files in a stable order with one spelling of their contents, or why they cannot be used. */
 export function normalizeSkillFiles(
   given: ReadonlyArray<LibrarySkillFile>,
 ): { readonly files: ReadonlyArray<LibrarySkillFile> } | { readonly problem: string } {
   const files = given.filter((file) => !isIgnoredSkillFile(file.path));
-  const seen = new Set<string>();
-  let bytes = 0;
-  const result: Array<LibrarySkillFile> = [];
-  if (files.length > MAX_SKILL_FILES) return { problem: TOO_LARGE };
-  for (const file of files) {
-    if (!isSkillFilePath(file.path)) {
-      return { problem: badPath(file.path) };
-    }
-    // macOS and Windows would write two such files over each other.
-    const key = file.path.toLowerCase();
-    if (seen.has(key)) return { problem: `It has ${file.path} twice.` };
-    seen.add(key);
-    const content = Buffer.from(file.contentBase64, "base64");
-    bytes += content.byteLength;
-    if (bytes > MAX_SKILL_BYTES) return { problem: TOO_LARGE };
-    result.push({ ...file, contentBase64: content.toString("base64") });
-  }
-  if (!files.some((file) => file.path === "SKILL.md")) return { problem: "It has no SKILL.md." };
-  return { files: result.sort((a, b) => (a.path < b.path ? -1 : 1)) };
+  const problem = skillPathsProblem(files.map((file) => file.path));
+  if (problem !== undefined) return { problem };
+  return {
+    files: files
+      .map((file) => ({
+        ...file,
+        contentBase64: Buffer.from(file.contentBase64, "base64").toString("base64"),
+      }))
+      .sort(byPath),
+  };
 }

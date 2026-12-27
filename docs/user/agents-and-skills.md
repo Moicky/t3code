@@ -63,6 +63,9 @@ wins.
 - **Narrowing the machines** leaves existing copies in place. They stop updating.
 - **Files changed outside T3 Code** are never overwritten. The page shows **Changed on** with the
   machine's name. Choose **Compare** and keep one version for all machines.
+- **Separate copies on one machine**, such as those another installer makes for each tool, are fine
+  while their files match. Editing the skill makes them one copy. If they differ, choose **Compare**
+  and keep one.
 - **Older servers** need an update before they can take part.
 
 Agents and skills you made by hand appear in the list too. T3 Code leaves them on their machine until

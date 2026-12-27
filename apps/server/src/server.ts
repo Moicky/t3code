@@ -297,6 +297,9 @@ const HTTP_ROUTER_CONFIG = {
   maxParamLength: 512,
 } as const;
 
+// About the longest string Node can hold. A skill copied between machines is one message, and
+// refusing it would drop the connection.
+const MAX_SOCKET_MESSAGE_BYTES = 512 * 1024 * 1024;
 // Skip Effect's default 20 s grace; WebSocket scope finalizers already close connections gracefully.
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
@@ -453,7 +456,7 @@ const layerHttpServer = Layer.unwrap(
         // window is shared across frames — that also makes small frames cheap
         // to compress, so no size threshold is set (ws only honors
         // `threshold` when context takeover is disabled).
-        websocket: { perMessageDeflate: true },
+        websocket: { perMessageDeflate: true, maxPayload: MAX_SOCKET_MESSAGE_BYTES },
       },
     );
     const layerServe = needsLoopbackClaim(yield* HostProcess.Platform, bindHost)

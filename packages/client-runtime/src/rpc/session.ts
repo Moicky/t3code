@@ -68,6 +68,7 @@ import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
+const MIN_UPLOAD_PROGRESS_BYTES = 16 * 1024;
 const DEFAULT_PING_INTERVAL = Duration.seconds(5);
 const MAX_PING_REPLY_GRACE_NANOS = Duration.toNanosUnsafe("5 seconds");
 const MIN_COALESCED_PING_IDLE_NANOS = Duration.toNanosUnsafe("1 second");
@@ -92,6 +93,8 @@ function withIdleOnlyClientPings(
     readonly pingTimeout: Duration.Duration;
     readonly onPingTimeout: () => void;
     readonly pingCohort: PingCohort;
+    /** Grows with every frame received and while a large message is still being sent. */
+    readonly signsOfLife: () => number;
   },
 ): Socket.Socket {
   const intervalMillis = Duration.toMillis(options.pingInterval);
@@ -113,6 +116,7 @@ function withIdleOnlyClientPings(
       type PullResult = Effect.Success<typeof reader.pull>;
       type PullError = Effect.Error<typeof reader.pull>;
       let lastInboundNanos = clock.monotonicTimeNanosUnsafe();
+      let lastSignsOfLife = 0;
       let firstPingSentNanos: bigint | undefined;
       let lastPingSentNanos: bigint | undefined;
       let closed = false;
@@ -220,6 +224,11 @@ function withIdleOnlyClientPings(
           const coalesced = coalescedPingRequested;
           coalescedPingRequested = false;
           if (firstPingSentNanos !== undefined) {
+            const signsOfLife = options.signsOfLife();
+            if (signsOfLife !== lastSignsOfLife) {
+              lastSignsOfLife = signsOfLife;
+              lastInboundNanos = now;
+            }
             const timeoutAt = maxBigInt(
               lastInboundNanos + timeoutNanos,
               firstPingSentNanos + probeReplyWindowNanos,
@@ -256,6 +265,7 @@ function withIdleOnlyClientPings(
           const due = now >= nextPingAt;
           if (due || (coalesced && now - lastInboundNanos >= minCoalescedIdleNanos)) {
             firstPingSentNanos = now;
+            lastSignsOfLife = options.signsOfLife();
             yield* sendPing(now, due);
             continue;
           }
@@ -302,7 +312,7 @@ export interface RpcSession {
   ) => ServerConfigSubscription;
   readonly ready: Effect.Effect<void, ConnectionAttemptError>;
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
-  /** Frames received so far: proof the socket is alive that needs no reply. */
+  /** Frames received so far, or seen going out: proof the socket is alive that needs no reply. */
   readonly inboundFrames: Effect.Effect<number>;
   /** Whether a request went out after the last frame came in. */
   readonly awaitingReply: Effect.Effect<boolean>;
@@ -573,9 +583,24 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     // The protocol never reopens its socket, so every frame counted here came
     // from this session's one socket.
     let inboundFrames = 0;
+    // Every WebSocket has this, but React Native never sets it.
+    type SendingSocket = ReturnType<typeof webSocketConstructor> & {
+      readonly bufferedAmount?: number;
+    };
+    let openSocket: SendingSocket | undefined;
+    let unsentBytes = 0;
+    // A ping waits behind a large message until that is sent, so until then its progress is the
+    // proof the socket is alive. A ping or small request leaves even a dead one.
+    const signsOfLife = () => {
+      const left = openSocket?.bufferedAmount ?? 0;
+      if (unsentBytes - left >= MIN_UPLOAD_PROGRESS_BYTES) inboundFrames += 1;
+      unsentBytes = left;
+      return inboundFrames;
+    };
     const awaitingReply = yield* Latch.make();
     const countingWebSocketConstructor: typeof webSocketConstructor = (url, options) => {
       const socket = webSocketConstructor(url, options);
+      openSocket = socket;
       socket.addEventListener("message", () => {
         inboundFrames += 1;
         awaitingReply.closeUnsafe();
@@ -597,6 +622,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             pingTimedOut = true;
           },
           pingCohort,
+          signsOfLife,
         });
       }),
     ).pipe(
@@ -1118,7 +1144,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       subscribeServerConfig,
       ready: initialConfig.pipe(Effect.asVoid),
       probe,
-      inboundFrames: Effect.sync(() => inboundFrames),
+      inboundFrames: Effect.sync(signsOfLife),
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,
       // The config stream also fails on disconnect, and only it can report a decode failure.

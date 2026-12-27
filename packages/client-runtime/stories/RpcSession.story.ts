@@ -260,7 +260,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
   });
 
   it.effect(
-    "suppresses keepalive pings during active traffic, pings when idle, and closes after 15s silence",
+    "suppresses keepalive pings during active traffic, pings when idle, and closes after 15s without a frame or upload progress",
     () => {
       const host = Rpc.box("rpc-keepalive-host");
 
@@ -281,6 +281,15 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
           method: WS_METHODS.subscribeServerConfig,
           input: { omitKeybindings: true },
         }),
+        Rpc.expectSocket(host, "starts a large upload", (socket) => {
+          socket.bufferedAmount = 1_000_000;
+        }),
+        Story.advance("10 seconds"),
+        Rpc.expectSocket(host, "has sent half of it", (socket) => {
+          socket.bufferedAmount = 500_000;
+        }),
+        Story.advance("10 seconds"),
+        Rpc.expectDirectOpen(host),
         Story.advance("15 seconds"),
         Rpc.expectDirectClosed(host, { tag: "ConnectionTransientError", reason: "transport" }),
         Rpc.expectSocket(host, "single socket used", (_socket, { socketCount }) => {

@@ -152,6 +152,10 @@ export const LibrarySkillEntry = Schema.Struct({
   source: Schema.optionalKey(LibrarySkillSource),
   /** Agents on this machine that name it. */
   usedBy: Schema.Array(Schema.String),
+  /** Its separate folders on this machine, when there are several. They differ if `problem` is set. */
+  copies: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ folder: Schema.String, digest: Schema.String })),
+  ),
 });
 export type LibrarySkillEntry = typeof LibrarySkillEntry.Type;
 
@@ -162,7 +166,12 @@ export const LibraryListResult = Schema.Struct({
 });
 export type LibraryListResult = typeof LibraryListResult.Type;
 
-export const LibraryGetInput = Schema.Struct({ kind: LibraryItemKind, name: Schema.String });
+export const LibraryGetInput = Schema.Struct({
+  kind: LibraryItemKind,
+  name: Schema.String,
+  /** The `folder` of one of a skill's separate copies. Saving that item replaces them all. */
+  copy: Schema.optionalKey(Schema.String),
+});
 export type LibraryGetInput = typeof LibraryGetInput.Type;
 
 export const LibraryGetResult = Schema.Struct({ item: LibraryItem, digest: Schema.String });

@@ -55,6 +55,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { resolveAntigravityUserHome } from "../provider/Drivers/AntigravitySkills.ts";
@@ -78,13 +79,12 @@ import {
 } from "./agentFiles.ts";
 import {
   badPath,
+  byPath,
   isIgnoredSkillFile,
   isSkillFilePath,
   LEFTOVER_PREFIX,
-  MAX_SKILL_BYTES,
-  MAX_SKILL_FILES,
   normalizeSkillFiles,
-  TOO_LARGE,
+  skillPathsProblem,
 } from "./skillFiles.ts";
 import { makeSkillSource, sourceProblem } from "./skillSource.ts";
 
@@ -131,6 +131,8 @@ const ASIDE_PREFIX = `${LEFTOVER_PREFIX}${process.pid}-`;
 const SCRAP_PREFIX = `${LEFTOVER_PREFIX}tmp-${process.pid}-`;
 const LEFTOVER = /^\.t3-library-(tmp-)?(?:(\d+)-)?/;
 const MAX_AGENT_DEPTH = 6;
+const HASH_CHUNK_BYTES = 3 * 1024 * 1024;
+const GIT_CHECKOUT = "It is a Git checkout, which T3 Code leaves alone.";
 
 const isLibraryError = Schema.is(AgentLibraryError);
 const isItemName = Schema.is(LibraryItemName);
@@ -182,16 +184,39 @@ const printJson = (value: Schema.Json) => `${JSON.stringify(value, null, 2)}\n`;
 const digestOf = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(canonicalJson(value)).digest("hex");
 const agentDigest = (agent: unknown) => digestOf({ kind: "agent", agent });
-/** Neither the executable bit, which Windows lacks, nor the source changes what a skill is. */
-const skillDigest = (
-  skill: { readonly name: string } & Pick<LibrarySkill, "files" | "harnesses">,
-) =>
-  digestOf({
-    kind: "skill",
-    name: skill.name,
-    files: skill.files.map(({ path, contentBase64 }) => ({ path, contentBase64 })),
-    harnesses: [...skill.harnesses].sort(),
-  });
+/**
+ * A skill's digest, fed piece by piece in path order: a large skill need not fit in memory, nor its
+ * canonical JSON in one string. Neither the executable bit, which Windows lacks, nor the source counts.
+ */
+const skillHash = () => {
+  const hash = NodeCrypto.createHash("sha256").update('{"files":[');
+  let separator = "";
+  return {
+    startFile: () => {
+      hash.update(`${separator}{"contentBase64":"`);
+      separator = ",";
+    },
+    addBase64: (text: string) => {
+      hash.update(text);
+    },
+    endFile: (path: string) => {
+      hash.update(`","path":${JSON.stringify(path)}}`);
+    },
+    digest: ({ name, harnesses }: Pick<SkillOnDisk, "name" | "harnesses">) => {
+      const rest = canonicalJson({ kind: "skill", name, harnesses: [...harnesses].sort() });
+      return hash.update(`],${rest.slice(1)}`).digest("hex");
+    },
+  };
+};
+const skillDigest = (skill: Pick<LibrarySkill, "name" | "files" | "harnesses">) => {
+  const hash = skillHash();
+  for (const file of skill.files) {
+    hash.startFile();
+    hash.addBase64(file.contentBase64);
+    hash.endFile(file.path);
+  }
+  return hash.digest(skill);
+};
 
 const itemKey = (kind: LibraryItemKind, name: string) => `${kind}:${name}`;
 
@@ -230,8 +255,12 @@ interface AgentOnDisk {
 
 interface SkillOnDisk {
   readonly name: string;
-  /** Its one real folder. */
+  /** Its real folder, or the first of its separate copies. */
   readonly folder: string;
+  /** Every real folder it has. */
+  readonly copies: ReadonlyArray<string>;
+  /** The places that lead to another copy than `folder`. */
+  readonly strays: ReadonlyArray<string>;
   /** Whether that folder is this skill's own place in one of ours, not somewhere a link leads. */
   readonly owned: boolean;
   /** The folder as agents are told it, ending in the skill's name. */
@@ -564,12 +593,12 @@ const make = Effect.gen(function* () {
         const folder = real[0]!;
         const problem = !isItemName(name)
           ? "Its folder's name is not made of lowercase letters, digits, dashes and underscores."
-          : real.length > 1
-            ? `There are separate copies in ${real.map(tilde).join(" and ")}. Keep one.`
-            : undefined;
+          : undefined;
         const skill: SkillOnDisk = {
           name,
           folder,
+          copies: real,
+          strays: [...placed].flatMap(([place, leadsTo]) => (leadsTo === folder ? [] : [place])),
           owned: places.has(folder),
           namedFolder: path.basename(folder) === name ? folder : [...places][0]!,
           places,
@@ -581,13 +610,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  /** Every file of the skill, or why it cannot be carried whole. */
-  const readSkillFiles = Effect.fn("AgentLibrary.readSkillFiles")(function* (folder: string) {
-    const files: Array<LibrarySkillFile> = [];
+  /** What the skill's folder holds, or why it cannot be carried whole. Reads no contents. */
+  const scanSkill = Effect.fn("AgentLibrary.scanSkill")(function* (folder: string) {
+    const files: Array<{ path: string; file: string; mode: number }> = [];
     const links = new Map<string, string>();
     const emptyFolders: Array<string> = [];
-    const modes = new Map<string, number>();
-    let bytes = 0;
     // Untraced: one span per skill is enough, not one per folder in it.
     const walk = Effect.fnUntraced(function* (
       directory: string,
@@ -596,10 +623,12 @@ const make = Effect.gen(function* () {
       const entries = yield* fs
         .readDirectory(directory)
         .pipe(Effect.mapError(orIo(`Could not read ${tilde(directory)}.`)));
+      if (entries.includes(".git")) {
+        return prefix === "" ? GIT_CHECKOUT : `${prefix.slice(0, -1)} is a Git checkout.`;
+      }
       if (entries.length === 0 && prefix !== "") emptyFolders.push(prefix.slice(0, -1));
       for (const name of entries.sort()) {
         if (isIgnoredSkillFile(name)) continue;
-        if (name === ".git") return "It is a Git checkout, which T3 Code leaves alone.";
         const file = path.join(directory, name);
         const relative = `${prefix}${name}`;
         if (!isSkillFilePath(relative)) {
@@ -625,40 +654,103 @@ const make = Effect.gen(function* () {
           continue;
         }
         if (info.value.type !== "File") return `${relative} is not a regular file.`;
-        bytes += Number(info.value.size);
-        if (files.length >= MAX_SKILL_FILES || bytes > MAX_SKILL_BYTES) return TOO_LARGE;
-        const content = yield* fs
-          .readFile(file)
-          .pipe(Effect.mapError(orIo(`Could not read ${tilde(file)}.`)));
-        modes.set(relative, info.value.mode & 0o777);
-        files.push({
-          path: relative,
-          contentBase64: Buffer.from(content).toString("base64"),
-          ...(platform !== "win32" && (info.value.mode & 0o111) !== 0 ? { executable: true } : {}),
-        });
+        files.push({ path: relative, file, mode: info.value.mode & 0o777 });
       }
       return undefined;
     });
-    const problem = yield* walk(folder, "");
-    if (problem !== undefined) return { problem };
-    const checked = normalizeSkillFiles(files);
-    return "problem" in checked ? checked : { files: checked.files, links, emptyFolders, modes };
+    const problem = (yield* walk(folder, "")) ?? skillPathsProblem(files.map((file) => file.path));
+    return problem === undefined ? { files: files.sort(byPath), links, emptyFolders } : { problem };
+  });
+  const readBase64 = (file: string) =>
+    fs.readFile(file).pipe(
+      Effect.flatMap((content) =>
+        Effect.try({
+          try: () => Buffer.from(content).toString("base64"),
+          catch: orIo(`${tilde(file)} is too large to read.`),
+        }),
+      ),
+      Effect.mapError(orIo(`Could not read ${tilde(file)}.`)),
+    );
+
+  /** Every file of the skill, or why it cannot be carried whole. */
+  const readSkillFiles = Effect.fn("AgentLibrary.readSkillFiles")(function* (folder: string) {
+    const scan = yield* scanSkill(folder);
+    if (scan.problem !== undefined) return { problem: scan.problem };
+    const files = yield* Effect.forEach(scan.files, ({ path: relative, file, mode }) =>
+      Effect.map(readBase64(file), (contentBase64): LibrarySkillFile => ({
+        path: relative,
+        contentBase64,
+        ...(platform !== "win32" && (mode & 0o111) !== 0 ? { executable: true } : {}),
+      })),
+    );
+    return {
+      files,
+      links: scan.links,
+      emptyFolders: scan.emptyFolders,
+      modes: new Map(scan.files.map((file) => [file.path, file.mode])),
+    };
   });
 
+  /** One copy's digest, or why it has none. */
+  const digestCopy = Effect.fn("AgentLibrary.digestCopy")(
+    function* (located: SkillOnDisk, folder: string) {
+      const scan = yield* scanSkill(folder);
+      if (scan.problem !== undefined) return { folder, digest: "", problem: scan.problem };
+      const hash = skillHash();
+      for (const { path: relative, file } of scan.files) {
+        hash.startFile();
+        // Base64 turns 3 bytes into 4 characters, so only whole threes can be encoded on their own.
+        let rest = Buffer.alloc(0);
+        yield* fs.stream(file, { chunkSize: HASH_CHUNK_BYTES }).pipe(
+          Stream.runForEach((chunk) =>
+            Effect.sync(() => {
+              const bytes = rest.length === 0 ? Buffer.from(chunk) : Buffer.concat([rest, chunk]);
+              const whole = bytes.length - (bytes.length % 3);
+              hash.addBase64(bytes.toString("base64", 0, whole));
+              rest = bytes.subarray(whole);
+            }),
+          ),
+          Effect.mapError(orIo(`Could not read ${tilde(file)}.`)),
+        );
+        hash.addBase64(rest.toString("base64"));
+        hash.endFile(relative);
+      }
+      return { folder, digest: hash.digest(located) };
+    },
+    // One unreadable skill must not hide the others, nor keep itself from being deleted.
+    (effect, _located, folder) =>
+      Effect.catch(effect, (error) =>
+        Effect.succeed({ folder, digest: "", problem: error.message }),
+      ),
+  );
+
   const readSkill = Effect.fn("AgentLibrary.readSkill")(function* (located: SkillOnDisk) {
-    const read = yield* readSkillFiles(located.folder);
-    const manifest = yield* readText(path.join(located.folder, "SKILL.md"));
+    const manifest = yield* readText(path.join(located.folder, "SKILL.md")).pipe(
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
     const fields = Option.isSome(manifest)
       ? parseFrontmatter(yaml, manifest.value)?.fields
       : undefined;
     const described = Option.getOrUndefined(decodeFields(fields))?.description;
-    const problem = located.problem ?? ("problem" in read ? read.problem : undefined);
-    const files = "files" in read ? read.files : [];
-    const { name, harnesses } = located;
+    const several = located.copies.length > 1;
+    const copies = yield* Effect.forEach(located.copies, (folder) => digestCopy(located, folder));
+    const broken = copies.find((copy) => copy.problem !== undefined);
+    const digests = [...new Set(copies.map((copy) => copy.digest))];
+    const problem =
+      located.problem ??
+      (broken !== undefined
+        ? several
+          ? `${tilde(broken.folder)}: ${broken.problem}`
+          : broken.problem
+        : digests.length > 1
+          ? `There are separate copies in ${located.copies.map(tilde).join(" and ")}, and they differ. Keep one.`
+          : undefined);
     return {
-      files,
       description: typeof described === "string" ? described.trim() : "",
-      digest: "files" in read ? skillDigest({ name, files, harnesses }) : "",
+      digest: broken !== undefined ? "" : digests.length > 1 ? digestOf(digests) : digests[0]!,
+      ...(several && broken === undefined
+        ? { copies: copies.map(({ folder, digest }) => ({ folder: tilde(folder), digest })) }
+        : {}),
       ...(problem === undefined ? {} : { problem }),
     };
   });
@@ -1082,6 +1174,8 @@ const make = Effect.gen(function* () {
     folders: Folders,
     current: SkillOnDisk | undefined,
     skill: LibrarySkill,
+    /** The copy the files come from, when one of several is kept. */
+    kept?: string,
   ) {
     const { name } = skill;
     const wanted = new Set(skill.harnesses);
@@ -1138,9 +1232,10 @@ const make = Effect.gen(function* () {
       }
     }
     // A copy from Windows cannot say which files are executable, so those that were stay so.
-    const read = current && (yield* readSkillFiles(current.folder));
+    const read =
+      current && (yield* readSkillFiles((current.owned ? kept : undefined) ?? current.folder));
     const before: SkillFiles =
-      read !== undefined && "files" in read
+      read !== undefined && read.problem === undefined
         ? read
         : { files: [], links: new Map(), emptyFolders: [], modes: new Map() };
     const executable = new Set(
@@ -1168,11 +1263,9 @@ const make = Effect.gen(function* () {
       }
       yield* changes.link(target, place);
     }
-    if (moved) {
-      // The old folder is one of these places, unless it was never ours to move.
-      for (const place of current?.places ?? []) {
-        if (place !== target && !links.has(place)) yield* changes.remove(place);
-      }
+    // The old folder is one of these places, unless it was never ours to move.
+    for (const place of (moved ? current?.places : current?.strays) ?? []) {
+      if (place !== target && !links.has(place)) yield* changes.remove(place);
     }
     const namedFolder =
       path.basename(target) === name
@@ -1204,8 +1297,8 @@ const make = Effect.gen(function* () {
     }
     const skill = (yield* locateSkills(folders)).get(name);
     if (skill === undefined) return undefined;
-    const content = yield* readSkill(skill);
-    return { kind: "skill" as const, skill, ...content, problem: content.problem };
+    const { problem, copies, ...content } = yield* readSkill(skill);
+    return { kind: "skill" as const, skill, ...content, problem, copies };
   });
 
   const save = Effect.fn("AgentLibrary.save")(function* (input: LibraryPutInput) {
@@ -1239,8 +1332,13 @@ const make = Effect.gen(function* () {
     }
     const folders = yield* findFolders();
     const current = yield* readItem(folders, kind, name);
-    if (current?.problem !== undefined) return yield* failure("read-only", current.problem);
+    // Copies that differ may be replaced by one, which the digest shows was chosen knowing them all.
+    const canReplace = current?.kind === "skill" && current.copies !== undefined;
+    if (current?.problem !== undefined && !canReplace) {
+      return yield* failure("read-only", current.problem);
+    }
     const identical = current?.digest === digest;
+    const upToDate = identical && !canReplace;
     if (!identical && (current?.digest ?? null) !== input.expectedDigest) {
       return yield* failure(
         "changed",
@@ -1283,8 +1381,12 @@ const make = Effect.gen(function* () {
             yield* writeAgent(changes, folders, existing, item.agent);
           }
         } else {
-          const existing = current?.kind === "skill" ? current.skill : undefined;
-          if (!identical) yield* writeSkill(changes, folders, existing, item.skill);
+          const found = current?.kind === "skill" ? current : undefined;
+          const existing = found?.skill;
+          if (!upToDate) {
+            const kept = found?.copies?.findIndex((copy) => copy.digest === digest) ?? -1;
+            yield* writeSkill(changes, folders, existing, item.skill, existing?.copies[kept]);
+          }
           yield* writeLockEntry(changes, folders, name, item.skill.source);
         }
         yield* writeSync(changes, {
@@ -1294,7 +1396,7 @@ const make = Effect.gen(function* () {
         });
       }),
     );
-    if (kind === "skill" && !identical) yield* refreshSkillLists();
+    if (kind === "skill" && !upToDate) yield* refreshSkillLists();
     return { digest, sync: record };
   });
 
@@ -1316,7 +1418,23 @@ const make = Effect.gen(function* () {
     if (current === undefined && input.tombstone === undefined) {
       return yield* failure("not-found", `This machine has no ${kind} named ${name}.`);
     }
-    if (current?.problem !== undefined) return yield* failure("read-only", current.problem);
+    // Whatever else is wrong with an item, it can still be deleted.
+    if (
+      current?.kind === "agent" &&
+      current.problem !== undefined &&
+      current.agent.files.some((file) => file.foreign)
+    ) {
+      return yield* failure("read-only", current.problem);
+    }
+    if (current?.kind === "skill") {
+      for (const folder of current.skill.copies) {
+        // Of a checkout somewhere else, only the link to it goes.
+        if (!current.skill.places.has(folder)) continue;
+        if (Option.isSome(yield* lstat(path.join(folder, ".git")))) {
+          return yield* failure("read-only", GIT_CHECKOUT);
+        }
+      }
+    }
     if (current !== undefined && current.digest !== input.expectedDigest) {
       return yield* failure("changed", `${name} changed on this machine since you opened it.`);
     }
@@ -1398,11 +1516,7 @@ const make = Effect.gen(function* () {
         skills,
         (skill) =>
           readSkill(skill).pipe(
-            // One unreadable skill must not hide the others.
-            Effect.catch((error) =>
-              Effect.succeed({ description: "", digest: "", problem: error.message }),
-            ),
-            Effect.map(({ description, digest, problem }): LibrarySkillEntry => {
+            Effect.map(({ description, digest, copies, problem }): LibrarySkillEntry => {
               const from = sourceOf(lockFile, skill.name);
               return {
                 name: skill.name,
@@ -1417,6 +1531,7 @@ const make = Effect.gen(function* () {
                   .sort(),
                 ...syncOf("skill", skill.name),
                 ...(from === undefined ? {} : { source: from }),
+                ...(copies === undefined ? {} : { copies }),
                 ...(problem === undefined ? {} : { problem }),
               };
             }),
@@ -1440,15 +1555,22 @@ const make = Effect.gen(function* () {
       }
       return { item: { kind: "agent" as const, agent }, digest: found.digest };
     }
-    const { name, harnesses } = found.skill;
-    if (!isItemName(name) || found.files.length === 0) {
+    const { name, harnesses, copies, folder: first } = found.skill;
+    if (!isItemName(name) || (found.problem !== undefined && input.copy === undefined)) {
       return yield* failure("read-only", found.problem ?? "The skill's files cannot be read.");
     }
+    const folder =
+      input.copy === undefined ? first : copies.find((copy) => tilde(copy) === input.copy);
+    if (folder === undefined) {
+      return yield* failure("changed", `${name} is no longer in ${input.copy}.`);
+    }
+    const read = yield* readSkillFiles(folder);
+    if (read.problem !== undefined) return yield* failure("read-only", read.problem);
     const from = sourceOf(yield* readLock(folders), name);
     return {
       item: {
         kind: "skill" as const,
-        skill: { name, files: found.files, harnesses, ...(from ? { source: from } : {}) },
+        skill: { name, files: read.files, harnesses, ...(from ? { source: from } : {}) },
       },
       digest: found.digest,
     };

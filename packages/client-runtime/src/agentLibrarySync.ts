@@ -521,6 +521,26 @@ export function comparableCopies(row: LibraryRow, writable: ReadonlySet<Environm
   );
 }
 
+/** A skill's separate folders on one machine, when they hold different files. */
+export const differingCopies = (entry: LibraryEntry) =>
+  "copies" in entry && entry.problem !== undefined ? (entry.copies ?? []) : [];
+
+/** A machine with a newer version than the one those separate folders started from. */
+export const newerElsewhere = ({ copies, version }: LibraryRow, { sync }: LibraryEntry) =>
+  isSharedRecord(sync) && version !== null && version.updatedAt > sync.updatedAt
+    ? copies.find(({ entry }) => entry.digest === version.digest && entry.problem === undefined)
+    : undefined;
+
+/** How to save the version that replaces those folders. The one already shared is no new edit. */
+export const keepCopyRecord = (
+  { scope, version }: Pick<LibraryRow, "scope" | "version">,
+  { sync }: LibraryEntry,
+  digest: string,
+) =>
+  isSharedRecord(sync) && scope !== null && version?.digest === digest
+    ? { scope, updatedAt: version.updatedAt }
+    : { scope: sync?.scope ?? { kind: "machine" as const } };
+
 /** How to remove an item from the machines this client may change. */
 export function planLibraryRemoval(
   environments: ReadonlyArray<LibraryEnvironment>,
