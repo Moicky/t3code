@@ -68,7 +68,8 @@ import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
-const LARGE_UPLOAD_BYTES = 16 * 1024;
+const MIN_UPLOAD_PROGRESS_BYTES = 16 * 1024;
+const LARGE_UPLOAD_BYTES = 256 * 1024;
 const DEFAULT_PING_INTERVAL = Duration.seconds(5);
 const MAX_PING_REPLY_GRACE_NANOS = Duration.toNanosUnsafe("5 seconds");
 const MIN_COALESCED_PING_IDLE_NANOS = Duration.toNanosUnsafe("1 second");
@@ -315,8 +316,8 @@ export interface RpcSession {
   /** Frames received so far, or seen going out: proof the socket is alive that needs no reply. */
   readonly inboundFrames: Effect.Effect<number>;
   /**
-   * Whether a large message is still being sent. A probe waits behind it, so only the session, which
-   * closes itself once the upload stops, can tell whether the socket is alive.
+   * Whether a large message may still be on its way. A probe waits behind it, so only the session,
+   * which closes itself once the upload stops, can tell whether the socket is alive.
    */
   readonly isUploading?: Effect.Effect<boolean>;
   /** Whether a request went out after the last frame came in. */
@@ -598,10 +599,16 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     // proof the socket is alive. A ping or small request leaves even a dead one.
     const signsOfLife = () => {
       const left = openSocket?.bufferedAmount ?? 0;
-      const progressed = unsentBytes - left >= LARGE_UPLOAD_BYTES;
+      const progressed = unsentBytes - left >= MIN_UPLOAD_PROGRESS_BYTES;
       if (progressed) inboundFrames += 1;
       if (progressed || left > unsentBytes) unsentBytes = left;
       return inboundFrames;
+    };
+    // Until the next frame, because what left the socket can still wait in the OS or a tunnel.
+    let uploading = false;
+    const isUploading = () => {
+      uploading ||= (openSocket?.bufferedAmount ?? 0) >= LARGE_UPLOAD_BYTES;
+      return uploading;
     };
     const awaitingReply = yield* Latch.make();
     const countingWebSocketConstructor: typeof webSocketConstructor = (url, options) => {
@@ -609,6 +616,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       openSocket = socket;
       socket.addEventListener("message", () => {
         inboundFrames += 1;
+        uploading = false;
         awaitingReply.closeUnsafe();
       });
       return socket;
@@ -683,6 +691,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                   byteWindowedRequests.add(id);
                 }
                 return protocol.send(clientId, request, transferables).pipe(
+                  Effect.tap(() => Effect.sync(isUploading)),
                   Effect.onError(() =>
                     Effect.sync(() => {
                       byteWindowedRequests.delete(id);
@@ -1151,7 +1160,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ready: initialConfig.pipe(Effect.asVoid),
       probe,
       inboundFrames: Effect.sync(signsOfLife),
-      isUploading: Effect.sync(() => (openSocket?.bufferedAmount ?? 0) >= LARGE_UPLOAD_BYTES),
+      isUploading: Effect.sync(isUploading),
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,
       // The config stream also fails on disconnect, and only it can report a decode failure.

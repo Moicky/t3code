@@ -278,6 +278,12 @@ describe("editing a shared item", () => {
       const v3 = environment(B, { skills: [skill("lint", "l3", synced(T3, "l3"))] });
       expect(keep("l1", [environments[0]!, v3]).changed).toBe(true);
     }
+    const alone = split({});
+    const before = rowOf([environment(A, { skills: [alone] })]);
+    const unshared = { environmentId: A, entry: alone };
+    expect(planKeepCopy([], before, unshared, "l1", NOW).changed).toBe(false);
+    expect(planKeepCopy([v2], before, unshared, "l1", NOW).changed).toBe(true);
+
     const own = split(synced(T1, "l1", PRIVATE));
     const row = rowOf([environment(A, { skills: [own] }), v2]);
     const copy = { environmentId: A, entry: own };

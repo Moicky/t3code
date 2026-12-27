@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";
 
-const { Auth, Connection } = Story;
+const { Auth, Connection, Rpc } = Story;
 
 describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   it.effect(
@@ -726,7 +726,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   );
 
   it.effect(
-    "keeps gen 1 when live probe beats mobile replacement, skips direct on credentials-changed, rescues timed-out probe, and detects silent-socket stalls",
+    "keeps gen 1 when live probe beats mobile replacement, skips direct on credentials-changed, rescues timed-out probe, waits for a large upload, and detects silent-socket stalls",
     () => {
       const mobileBox = Story.Host.define("env-mobile-deep", {
         label: "Mobile Deep",
@@ -769,6 +769,20 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         // Foreground silent-socket stall detection replaces socket under 15s on an unanswered RPC without restoring pongs/probes.
         Connection.setEndpoint(mobileBox, { suppressPong: true }),
         Story.Host.setProbeBehavior(mobileBox, { mode: "silent" }),
+
+        // A probe waits behind a large upload, also after its last bytes have left the socket.
+        Rpc.expectSocket(mobileBox, "starts a large upload", (socket) => {
+          socket.bufferedAmount = 1_000_000;
+        }),
+        Connection.sendPendingRpc(mobileBox),
+        Story.advance("4 seconds"),
+        Rpc.expectSocket(mobileBox, "has sent it", (socket) => {
+          socket.bufferedAmount = 0;
+        }),
+        Story.advance("4 seconds"),
+        Story.Client.expectConnected(mobileBox, { generation: 1 }),
+        Rpc.sendPong(mobileBox),
+
         Connection.sendPendingRpc(mobileBox),
         Story.advance("4 seconds"),
         Story.Client.awaitConnected(mobileBox, { minGeneration: 2 }),

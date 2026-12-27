@@ -1174,6 +1174,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const isRelayLease = (lease: ConnectionDriver.EnvironmentConnectionLease) =>
     lease.prepared.target._tag === "RelayConnectionTarget";
 
+  const isUploading = (lease: ConnectionDriver.EnvironmentConnectionLease) =>
+    lease.session.isUploading ?? Effect.succeed(false);
+
   const connectedLeaseEnd = Effect.fnUntraced(function* (
     next: ConnectedLeaseSignal,
     lease: ConnectionDriver.EnvironmentConnectionLease,
@@ -1185,7 +1188,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     if (next._tag === "BetterRouteAvailable") {
       if (!upgradeConnected()) return undefined;
-      if (!(yield* isUsableRoute(next.routeId))) {
+      // The next route check asks again.
+      if (!(yield* isUsableRoute(next.routeId)) || (yield* isUploading(lease))) {
         yield* dropReplacement;
         return undefined;
       }
@@ -1261,8 +1265,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   const isForegroundProbe = (next: ConnectedLeaseSignal) =>
     next._tag === "Wakeup" && next.reason === "application-active";
-
-  const isUploading = (lease: ConnectedLease) => lease.session.isUploading ?? Effect.succeed(false);
 
   // Ends "silent" when the host answers a fresh request while the socket
   // delivers nothing, as when iOS kills a suspended socket without a close

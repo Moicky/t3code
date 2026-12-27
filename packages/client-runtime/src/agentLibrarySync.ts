@@ -551,8 +551,16 @@ export function planKeepCopy(
   now: number,
 ): Omit<ReturnType<typeof planLibrarySave>, "updatedAt"> & { readonly updatedAt?: string } {
   const scope = sharedScope(row, copy);
-  if (scope === null) return { changed: false, scope: { kind: "machine" }, leftOut: [] };
   const { kind, name, version } = row;
+  if (scope === null) {
+    const { winner } = groupLibraryItems(environments).get(itemKey(kind, name)) ?? {};
+    const isPrivate = copy.entry.sync?.scope.kind === "machine";
+    return {
+      changed: !isPrivate && changedSince(row, winner),
+      scope: { kind: "machine" },
+      leftOut: [],
+    };
+  }
   const plan = planLibrarySave(
     environments,
     { kind, name, row, origin: copy.environmentId, scope },
