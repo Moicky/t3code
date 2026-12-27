@@ -88,7 +88,7 @@ const itemKey = (kind: LibraryItemKind, name: string) => `${kind}:${name}`;
 const entriesOf = (list: LibraryListResult, kind: LibraryItemKind): ReadonlyArray<LibraryEntry> =>
   kind === "agent" ? list.agents : list.skills;
 
-export const libraryScopeIncludes = (scope: LibrarySyncScope, environmentId: EnvironmentId) =>
+const libraryScopeIncludes = (scope: LibrarySyncScope, environmentId: EnvironmentId) =>
   scope.kind === "all" ||
   (scope.kind === "selected" && scope.environmentIds.includes(environmentId));
 
