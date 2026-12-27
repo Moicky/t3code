@@ -131,9 +131,13 @@ const compact = (
         : compact(value, false);
   }
   if (Array.isArray(result.anyOf)) {
-    const branches = result.anyOf
-      .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch))
+    const options = result.anyOf.flatMap((branch) =>
+      isBareAnyOf(branch) ? branch.anyOf : [branch],
+    );
+    // The API rejects the whole tool for an empty anyOf, so null stays when it is the only value.
+    const dropsNull = optional && !options.every(isNullSchema);
+    const branches = options
+      .filter((branch) => !(dropsNull && isNullSchema(branch)) && !isJsonStringSchema(branch))
       .filter(
         (branch, index, all) =>
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,
