@@ -246,10 +246,13 @@ interface SkillFiles {
   /** Files that are links, with the file in the skill each leads to. */
   readonly links: ReadonlyMap<string, string>;
   readonly emptyFolders: ReadonlyArray<string>;
+  /** Each file's permissions, so rebuilding the folder never opens up a private one. */
+  readonly modes: ReadonlyMap<string, number>;
 }
 
 interface PlacedFile extends LibrarySkillFile {
   readonly linkTo?: string | undefined;
+  readonly mode?: number | undefined;
 }
 
 /** File changes that are undone together when a later one fails. */
@@ -583,6 +586,7 @@ const make = Effect.gen(function* () {
     const files: Array<LibrarySkillFile> = [];
     const links = new Map<string, string>();
     const emptyFolders: Array<string> = [];
+    const modes = new Map<string, number>();
     let bytes = 0;
     // Untraced: one span per skill is enough, not one per folder in it.
     const walk = Effect.fnUntraced(function* (
@@ -626,6 +630,7 @@ const make = Effect.gen(function* () {
         const content = yield* fs
           .readFile(file)
           .pipe(Effect.mapError(orIo(`Could not read ${tilde(file)}.`)));
+        modes.set(relative, info.value.mode & 0o777);
         files.push({
           path: relative,
           contentBase64: Buffer.from(content).toString("base64"),
@@ -637,7 +642,7 @@ const make = Effect.gen(function* () {
     const problem = yield* walk(folder, "");
     if (problem !== undefined) return { problem };
     const checked = normalizeSkillFiles(files);
-    return "problem" in checked ? checked : { files: checked.files, links, emptyFolders };
+    return "problem" in checked ? checked : { files: checked.files, links, emptyFolders, modes };
   });
 
   const readSkill = Effect.fn("AgentLibrary.readSkill")(function* (located: SkillOnDisk) {
@@ -680,7 +685,10 @@ const make = Effect.gen(function* () {
     };
   };
 
-  /** Changes one skill's entry and nothing else in the lock file. `null` drops the entry. */
+  /**
+   * Changes one skill's entry and nothing else in the lock file. `null` drops the entry. A copy from
+   * a machine that does not know the source leaves it as it is.
+   */
   const writeLockEntry = Effect.fn("AgentLibrary.writeLockEntry")(function* (
     changes: Changes,
     folders: Folders,
@@ -691,8 +699,7 @@ const make = Effect.gen(function* () {
     if (file === undefined) return;
     const { [name]: current, ...others } = lockEntries(file);
     const known = sourceOf(file, name);
-    // An entry from somewhere other than GitHub is not in the contract, so an edit leaves it be.
-    if (next === undefined && known === undefined) return;
+    if (next === undefined) return;
     if (next === null && current === undefined) return;
     if (next && canonicalJson(next) === canonicalJson(known)) return;
     let skills: Record<string, Schema.Json> = others;
@@ -804,7 +811,10 @@ const make = Effect.gen(function* () {
     const fill = Effect.fnUntraced(function* (destination: string, file: PlacedFile) {
       yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
       yield* fs.writeFile(destination, Buffer.from(file.contentBase64, "base64"));
-      if (file.executable === true && platform !== "win32") yield* fs.chmod(destination, 0o755);
+      if (platform === "win32") return;
+      const mode = file.mode ?? 0o644;
+      if (file.executable === true) yield* fs.chmod(destination, mode | 0o111);
+      else if (file.mode !== undefined) yield* fs.chmod(destination, mode & ~0o111);
     });
     const changes: Changes = {
       remove,
@@ -872,14 +882,11 @@ const make = Effect.gen(function* () {
             const mode =
               was === undefined || linked || platform === "win32"
                 ? undefined
-                : (yield* fs.stat(destination)).mode & 0o777;
+                : before.modes.get(file.path);
             const scrap = yield* siblingFolder(destination, SCRAP_PREFIX);
             yield* Effect.gen(function* () {
               const next = path.join(scrap, "next");
               yield* fill(next, file);
-              if (mode !== undefined) {
-                yield* fs.chmod(next, executable ? mode | 0o111 : mode & ~0o111);
-              }
               yield* fs.rename(next, destination);
             }).pipe(Effect.ensuring(removeQuietly(scrap)));
             onFailure(
@@ -1135,7 +1142,7 @@ const make = Effect.gen(function* () {
     const before: SkillFiles =
       read !== undefined && "files" in read
         ? read
-        : { files: [], links: new Map(), emptyFolders: [] };
+        : { files: [], links: new Map(), emptyFolders: [], modes: new Map() };
     const executable = new Set(
       before.files.flatMap((file) => (file.executable === true ? [file.path] : [])),
     );
@@ -1145,6 +1152,7 @@ const make = Effect.gen(function* () {
       return {
         ...file,
         executable: file.executable ?? executable.has(file.path),
+        mode: before.modes.get(file.path),
         // Unless the edit made the two differ.
         linkTo:
           linkTo !== undefined && contents.get(linkTo) === file.contentBase64 ? linkTo : undefined,

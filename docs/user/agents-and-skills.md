@@ -33,7 +33,9 @@ thread, choose **Stop using this agent** in the thread details.
 - **Install from GitHub**: enter a repository, choose the skills you want, and check their files.
 
 **Check for updates** looks for newer versions of skills installed from GitHub. Updating replaces a
-skill's files, including changes you made to them.
+skill's files, including changes you made to them. Update skills here rather than with
+`npx skills update`, which puts a second copy back in `~/.agents/skills` for skills that are not on
+for every tool.
 
 ### Choose who can use a skill
 

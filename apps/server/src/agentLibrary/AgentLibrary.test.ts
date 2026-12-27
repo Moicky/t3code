@@ -172,6 +172,7 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
       yield* write(".claude/skills/review/SKILL.md", "---\nname: review\n---\nLook.\n");
       yield* write(".claude/skills/review/bin/run.sh", "#!/bin/sh\n");
       yield* fs.chmod(at(".claude/skills/review/bin/run.sh"), 0o755);
+      yield* fs.chmod(at(".claude/skills/review/SKILL.md"), 0o600);
       const [found] = (yield* library.list).skills;
       assert.deepStrictEqual(found?.harnesses, ["claude"]);
       yield* putAgent({ skills: ["review"], claude: {}, codex: {} }, null);
@@ -189,6 +190,8 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
       assert.include(yield* read(".codex/agents/critic.toml"), pathIn(".agents/skills"));
       const script = yield* fs.stat(at(".agents/skills/review/bin/run.sh"));
       assert.notStrictEqual(script.mode & 0o111, 0);
+      const manifest = yield* fs.stat(at(".agents/skills/review/SKILL.md"));
+      assert.strictEqual(manifest.mode & 0o777, 0o600);
 
       const none = yield* putSkill({ harnesses: [] }, all.digest);
       assert.isFalse(yield* exists(".agents/skills/review"));
@@ -587,6 +590,18 @@ it.layer(NodeServices.layer)("AgentLibrary", (it) => {
       });
       assert.include(yield* read(".claude/skills/lint/SKILL.md"), "Two");
       assert.deepStrictEqual((yield* library.checkUpdates).updates, []);
+
+      const stored = yield* library.get({ kind: "skill", name: "lint" });
+      assert(stored.item.kind === "skill");
+      const { source: _unknownThere, ...copy } = stored.item.skill;
+      const edited = { path: "notes.md", contentBase64: base64("From a machine without a lock\n") };
+      yield* library.put({
+        item: { kind: "skill", skill: { ...copy, files: [...copy.files, edited] } },
+        scope: everywhere,
+        expectedDigest: stored.digest,
+      });
+      const kept = JSON.parse(yield* read(".agents/.skill-lock.json"));
+      assert.strictEqual(kept.skills.lint.source, "acme/tools");
 
       yield* fs.remove(at("github"), { recursive: true });
       const offline = yield* library.checkUpdates;
