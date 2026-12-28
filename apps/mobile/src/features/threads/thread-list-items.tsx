@@ -2759,17 +2759,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             </>
           )}
           {inFolder && pinnedRow ? (
-            // In the gutter left of the title, so pinned and other titles line up.
-            <View className={selectionMode ? undefined : "-ml-5"}>
-              <SymbolView
-                name="star.fill"
-                size={12}
-                tintColorClassName={
-                  selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-                }
-                type="monochrome"
-              />
-            </View>
+            <SymbolView
+              name="star.fill"
+              size={12}
+              tintColorClassName={
+                selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
+              }
+              type="monochrome"
+            />
           ) : null}
           <View className="min-w-0 flex-1">
             <Text

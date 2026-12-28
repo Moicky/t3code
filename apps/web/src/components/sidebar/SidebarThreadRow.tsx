@@ -876,9 +876,6 @@ export function ThreadTopStatusLabel(props: {
   );
 }
 
-// Pulls the star left by its width and the row's gap, so pinned and other titles line up.
-const STAR_GUTTER_CLASS_NAME = "-ms-5.5";
-
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
@@ -1517,7 +1514,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  // A folder lists its pins first among its other rows, so a star in the gutter tells them apart.
+  // A folder lists its pins first among its other rows, so a star before the title tells them apart.
   const starred = props.isPinned && (variant === "folder" || variant === "folder-multiline");
   const showPin =
     starred ||
@@ -1533,10 +1530,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             type="button"
             aria-label={gt`Unpin thread`}
             onClick={handleUnpinClick}
-            className={cn(
-              "group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              starred && STAR_GUTTER_CLASS_NAME,
-            )}
+            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           />
         }
         label={
@@ -1561,7 +1555,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <PinnedIcon
         aria-label={gt`Pinned`}
         role="img"
-        className={cn("size-3 shrink-0", pinnedIconClassName, starred && STAR_GUTTER_CLASS_NAME)}
+        className={cn("size-3 shrink-0", pinnedIconClassName)}
       />
     )
   ) : null;
