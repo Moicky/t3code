@@ -1277,7 +1277,7 @@ function ChatsContent() {
   const syncingEnvironmentIds = useAtomValueWhileVisible(staleThreadRowEnvironmentIdsAtom, focused);
   const contextFor = useCallback(
     (item: ThreadListThreadRow): ThreadRowContext => {
-      const { thread, pinned } = item.item;
+      const { thread, pinned, variant } = item.item;
       const environmentId = thread.environmentId;
       const matchKey = threadSearchMatchKey({ environmentId, threadId: thread.id });
       // Only rows listed for their messages show one.
@@ -1306,9 +1306,12 @@ function ChatsContent() {
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
-        reorderSupported: pinned
-          ? pinReorderEnvironmentIds.has(environmentId)
-          : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId),
+        // Move up and down step through every project's threads, which a folder does not show.
+        reorderSupported:
+          variant !== "folder" &&
+          (pinned
+            ? pinReorderEnvironmentIds.has(environmentId)
+            : !activeReorderDisabled && activeReorderEnvironmentIds.has(environmentId)),
         searchMatch,
         // Only rows that show the query get it, so a new one does not render the others.
         searchQuery: searchMatch ? rowSearchQuery : "",

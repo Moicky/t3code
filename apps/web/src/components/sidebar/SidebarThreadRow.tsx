@@ -55,6 +55,7 @@ import {
   PinIcon,
   PinOffIcon,
   SquarePenIcon,
+  StarIcon,
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
@@ -875,6 +876,9 @@ export function ThreadTopStatusLabel(props: {
   );
 }
 
+// Pulls the star left by its width and the row's gap, so pinned and other titles line up.
+const STAR_GUTTER_CLASS_NAME = "-ms-5.5";
+
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
@@ -1513,8 +1517,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
+  // A folder lists its pins first among its other rows, so a star in the gutter tells them apart.
+  const starred = props.isPinned && (variant === "folder" || variant === "folder-multiline");
   const showPin =
-    props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+    starred ||
+    (props.isPinned &&
+      (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null)));
+  const PinnedIcon = starred ? StarIcon : PinIcon;
+  const pinnedIconClassName = starred ? "fill-current text-warning" : "text-muted-foreground/65";
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
@@ -1523,7 +1533,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             type="button"
             aria-label={gt`Unpin thread`}
             onClick={handleUnpinClick}
-            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className={cn(
+              "group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              starred && STAR_GUTTER_CLASS_NAME,
+            )}
           />
         }
         label={
@@ -1532,9 +1545,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </>
         }
       >
-        <PinIcon
+        <PinnedIcon
           aria-hidden
-          className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+          className={cn(
+            "size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden",
+            starred && pinnedIconClassName,
+          )}
         />
         <PinOffIcon
           aria-hidden
@@ -1542,10 +1558,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         />
       </SharedTooltipTrigger>
     ) : (
-      <PinIcon
+      <PinnedIcon
         aria-label={gt`Pinned`}
         role="img"
-        className="size-3 shrink-0 text-muted-foreground/65"
+        className={cn("size-3 shrink-0", pinnedIconClassName, starred && STAR_GUTTER_CLASS_NAME)}
       />
     )
   ) : null;
@@ -2014,6 +2030,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {outline && shows("projectIcon") ? projectFavicon : null}
+            {starred ? pinIndicator : null}
             {draftIndicator}
             {title}
             {outline ? (
@@ -2024,7 +2041,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : multiline ? (
               titleLineItems
             ) : null}
-            {pinIndicator}
+            {starred ? null : pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}

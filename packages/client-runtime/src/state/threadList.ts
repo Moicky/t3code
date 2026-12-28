@@ -210,7 +210,10 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
-  /** Boring mode: sort active threads by user's latest message, or where the user moved them since. */
+  /**
+   * Boring mode: sort active threads by user's latest message, or where the user moved them since.
+   * Groups are hidden, so a pin does not bring its group along.
+   */
   readonly sortActiveBySend?: boolean | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
@@ -286,10 +289,9 @@ export function partitionThreadList<T extends PartitionableThread>(
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
 
-  placePinnedGroups(pinned, active);
-  const pinnedThreads = adjacentGroupMembers(
-    input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
-  );
+  if (!input.sortActiveBySend) placePinnedGroups(pinned, active);
+  const sortedPins = input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned);
+  const pinnedThreads = input.sortActiveBySend ? sortedPins : adjacentGroupMembers(sortedPins);
   // Project folders show flat rows, so hidden groups must not change send order.
   const activeThreads = input.sortActiveBySend
     ? sortActiveThreadsBySend(active)

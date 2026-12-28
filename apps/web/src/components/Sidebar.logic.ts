@@ -285,29 +285,37 @@ type SidebarDropTarget = {
  * thread takes a key, between its new neighbors in the folder.
  */
 export function resolveSidebarFolderDropTarget(input: {
+  /** The dragged thread's folder rows that share its section: pins and other threads sort apart. */
   readonly folder: readonly string[];
+  readonly section: "pinned" | "active";
   readonly activeOrder: readonly string[];
   readonly pinnedOrder: readonly string[];
   readonly activeKey: string;
   readonly overId: string;
 }): SidebarDropTarget | null {
-  const { folder, activeKey } = input;
+  const { folder, section, activeKey } = input;
   const from = folder.indexOf(activeKey);
   const to = folder.indexOf(input.overId);
   if (from === -1 || to === -1 || from === to) return null;
   const rows = folder.toSpliced(from, 1).toSpliced(to, 0, activeKey);
   const before = rows[to - 1] ?? null;
   const after = rows[to + 1] ?? null;
-  const activeOrder = input.activeOrder.filter((key) => key !== activeKey);
-  const at = after === null ? activeOrder.indexOf(before!) + 1 : activeOrder.indexOf(after);
-  return {
-    section: "active",
-    pinnedOrder: input.pinnedOrder,
-    activeOrder: activeOrder.toSpliced(at, 0, activeKey),
-    rows,
-    group: null,
-    bounds: { before, after },
-  };
+  const others = (section === "pinned" ? input.pinnedOrder : input.activeOrder).filter(
+    (key) => key !== activeKey,
+  );
+  const at = after === null ? others.indexOf(before!) + 1 : others.indexOf(after);
+  const order = others.toSpliced(at, 0, activeKey);
+  return section === "pinned"
+    ? // A pin can have no key to bound the drop, so the whole order plans it.
+      { section, pinnedOrder: order, activeOrder: input.activeOrder, rows, group: null }
+    : {
+        section,
+        pinnedOrder: input.pinnedOrder,
+        activeOrder: order,
+        rows,
+        group: null,
+        bounds: { before, after },
+      };
 }
 
 const inGroup = (item: SidebarListItem | undefined, group: string) =>

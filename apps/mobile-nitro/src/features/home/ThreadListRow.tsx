@@ -211,6 +211,8 @@ const FOLDER_ROW_LAYOUT = {
   paddingBottom: 6,
   paddingLeft: 48,
 } as const;
+// The star's width and the row's gap: it sits in the gutter, so pinned and other titles line up.
+const FOLDER_STAR_LAYOUT = { marginLeft: -20 };
 const SIDEBAR_FOLDER_ROW_LAYOUT = {
   ...FOLDER_ROW_LAYOUT,
   paddingLeft: 38.5,
@@ -1770,6 +1772,11 @@ function ThreadListRowView(props: ThreadRowData) {
             )}
           </>
         )}
+        {inFolder && item.item.pinned ? (
+          <View {...(selectionMode ? {} : { layout: FOLDER_STAR_LAYOUT })}>
+            <Icon name="star.fill" size={12} color={tone.status ?? theme.warningForeground} />
+          </View>
+        ) : null}
         <View layout={FLEX_ONE_LAYOUT}>
           {folderTitleParts === null ? (
             <Text

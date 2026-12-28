@@ -701,6 +701,7 @@ describe("Working shelf (beta)", () => {
         const plan = (activeKey: string, overId: string) => {
           const target = resolveSidebarFolderDropTarget({
             folder,
+            section: "active",
             activeOrder,
             pinnedOrder: [],
             activeKey,
@@ -735,6 +736,43 @@ describe("Working shelf (beta)", () => {
           if (before !== null) expect(key > activeKeysById.get(before)!).toBe(true);
           if (after !== null) expect(key < activeKeysById.get(after)!).toBe(true);
         }
+      });
+
+      it("moves a pin within its project folder, also past a pin with no key", () => {
+        const pinnedOrder = ["x1", "y1", "x2", "x3"];
+        const pinnedKeysById = new Map([
+          ["x1", "g"],
+          ["y1", "m"],
+          ["x2", "t"],
+          ["x3", null],
+        ]);
+        const target = resolveSidebarFolderDropTarget({
+          folder: ["x1", "x2", "x3"],
+          section: "pinned",
+          activeOrder: [],
+          pinnedOrder,
+          activeKey: "x1",
+          overId: "x3",
+        })!;
+        const plan = planSidebarThreadDrop({
+          activeKey: "x1",
+          activeSection: "pinned",
+          target,
+          pinnedOrder,
+          activeOrder: [],
+          pinnedKeysById,
+          activeKeysById: new Map(),
+          reorderableKeys: new Set(pinnedOrder),
+        });
+        if (plan.kind !== "reorder-pinned") throw new Error(`planned ${plan.kind}`);
+        const keys = new Map(pinnedKeysById);
+        for (const { id, orderKey } of plan.assignments) keys.set(id, orderKey);
+        expect([...keys].sort(([, a], [, b]) => (a! < b! ? -1 : 1)).map(([id]) => id)).toEqual([
+          "y1",
+          "x2",
+          "x3",
+          "x1",
+        ]);
       });
 
       it("drops at the visible edges of a collapsed group that shows only the open thread", () => {

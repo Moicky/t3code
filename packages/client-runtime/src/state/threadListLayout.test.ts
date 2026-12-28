@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -230,6 +230,45 @@ describe("buildThreadListItems", () => {
       "list-snoozed-shelf",
       "group:snoozed:group-b:true:true",
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
+    ]);
+  });
+
+  it("lists a pinned thread first in its project folder, without its group", () => {
+    const group = { id: "group-a", name: "Checkout", icon: null };
+    const thread = (id: string, hour: number, rest = {}) => ({
+      ...active!,
+      id: ThreadId.make(id),
+      createdAt: "2026-06-01T00:00:00.000Z",
+      latestUserAuthoredMessageAt: `2026-06-01T${hour}:00:00.000Z`,
+      activeOrderKey: null,
+      group: null,
+      ...rest,
+    });
+    const other = ProjectId.make("other");
+    const layout = buildThreadListItems({
+      threads: [
+        thread("newest", 14),
+        thread("member", 13, { group }),
+        thread("pinned", 10, { pinnedAt: "2026-06-01T15:00:00.000Z", group }),
+        thread("elsewhere", 12, { projectId: other }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups: [other, active!.projectId].map((projectId) => ({
+          key: projectId,
+          memberProjectRefs: [{ environmentId: active!.environmentId, projectId }],
+        })),
+        collapsedKeys: new Set(),
+        showAllKeys: new Set(),
+      },
+    });
+    expect(layout.items.map((item) => [item.thread.id, item.variant, item.pinned])).toEqual([
+      ["elsewhere", "folder", false],
+      ["pinned", "folder", true],
+      ["newest", "folder", false],
+      ["member", "folder", false],
     ]);
   });
 

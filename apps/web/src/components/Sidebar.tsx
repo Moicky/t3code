@@ -585,7 +585,7 @@ function useSidebarThreads(input: {
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
-  // Set in boring mode: the project groups to fold active threads into, in order.
+  // Set in boring mode: the project groups to fold pinned and active threads into, in order.
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
@@ -694,7 +694,11 @@ function useSidebarThreads(input: {
   const projectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : groupSidebarThreadsByProject(
+          folderGroups,
+          [...pinnedThreads, ...activeThreads],
+          keepEmpty,
+        ).map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -721,9 +725,8 @@ function useSidebarThreads(input: {
           };
         });
   const orderedThreads = [
-    ...pinnedThreads,
     ...(projectFolders === null
-      ? activeThreads
+      ? [...pinnedThreads, ...activeThreads]
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
@@ -784,7 +787,12 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
-    threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
+    // A pin its folder hides still takes a key when a drag reorders the pins around it.
+    threadByKey: new Map(
+      [...pinnedThreads, ...orderedThreads].map(
+        (thread) => [threadShellKey(thread), thread] as const,
+      ),
+    ),
     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
@@ -1572,7 +1580,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
-        ["pinned", pinnedThreads],
+        ["pinned", projectFolders === null ? pinnedThreads : []],
         ["active", projectFolders === null ? activeThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
@@ -2138,10 +2146,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
+  // Pins stay above the folder's other threads, so a row sorts only among its own kind.
   const folderRowsOf = (key: string) =>
     projectFolders
       ?.find((folder) => folder.threads.some((thread) => threadShellKey(thread) === key))
-      ?.allThreads.map(threadShellKey);
+      ?.allThreads.map(threadShellKey)
+      .filter((row) => sectionByThreadKey.get(row) === sectionByThreadKey.get(key));
   const draggedFolder = dragState === null ? undefined : folderRowsOf(dragState.activeKey);
   // A folder's thread sorts within its folder until it leaves the list.
   const folderSortDrag = draggedFolder !== undefined && dragState?.contextDrag === false;
@@ -2778,10 +2788,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const planDrop = (activeKey: string, overId: string) => {
     if (projectFolders !== null) {
       const folder = folderRowsOf(activeKey);
+      const section =
+        sectionByThreadKey.get(activeKey) === "pinned" ? ("pinned" as const) : ("active" as const);
       const target =
         folder &&
         resolveSidebarFolderDropTarget({
           folder,
+          section,
           activeOrder: activeKeys,
           pinnedOrder: pinnedKeys,
           activeKey,
@@ -2791,7 +2804,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (!target || !thread) return null;
       const plan = planSidebarThreadDrop({
         activeKey,
-        activeSection: "active",
+        activeSection: section,
         target,
         pinnedOrder: pinnedKeys,
         pinnedKeysById,
@@ -2801,7 +2814,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       });
       return plan.kind === "none"
         ? null
-        : { target, thread, source: "active" as const, group: undefined, plan };
+        : { target, thread, source: section, group: undefined, plan };
     }
     const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
     if (target === null) return null;
@@ -4433,8 +4446,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         continue;
                       }
                       if (item.kind === "thread") {
-                        // Folders draw active rows in their own place below.
-                        if (projectFolders !== null && item.section === "active") continue;
+                        // Folders draw pinned and active rows in their own place below.
+                        if (
+                          projectFolders !== null &&
+                          (item.section === "pinned" || item.section === "active")
+                        )
+                          continue;
                         if (!item.hidden)
                           items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
                         continue;
