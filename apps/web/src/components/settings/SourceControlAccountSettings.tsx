@@ -501,6 +501,16 @@ export function SourceControlAccountSettings({
           token === undefined || (token === "" && !tokenSaved(rule))
             ? undefined
             : { [accountProfileKey(group.host, rule)]: token };
+        const profileChange = (
+          kind: "owner" | "repository",
+          name: string,
+          profile: AccountProfile | null,
+        ) =>
+          kind === "owner"
+            ? { ownerProfiles: nextAccountProfiles(choice?.ownerProfiles, name, profile) }
+            : {
+                repositoryProfiles: nextAccountProfiles(choice?.repositoryProfiles, name, profile),
+              };
         const saveRuleProfile = (
           kind: "owner" | "repository",
           name: string,
@@ -509,15 +519,7 @@ export function SourceControlAccountSettings({
         ) =>
           save(
             group.host,
-            kind === "owner"
-              ? { ownerProfiles: nextAccountProfiles(choice?.ownerProfiles, name, profile) }
-              : {
-                  repositoryProfiles: nextAccountProfiles(
-                    choice?.repositoryProfiles,
-                    name,
-                    profile,
-                  ),
-                },
+            profileChange(kind, name, profile),
             tokenChange(name.toLowerCase(), token),
           );
         return (
@@ -751,7 +753,13 @@ export function SourceControlAccountSettings({
                         onChange={(account) =>
                           void save(
                             group.host,
-                            accountRuleChange(choice, override.kind, override.name, account),
+                            {
+                              ...accountRuleChange(choice, override.kind, override.name, account),
+                              // Removing an override takes its profile and token with it.
+                              ...(account === null
+                                ? profileChange(override.kind, override.name, null)
+                                : {}),
+                            },
                             account === null
                               ? tokenChange(override.name.toLowerCase(), "")
                               : undefined,

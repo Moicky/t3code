@@ -318,7 +318,7 @@ export function hostAccountsUpdate(
   return hostAccountsPatch(kind, hosts, host, change(hosts[host]));
 }
 
-/** Sets one owner's or repository's login. `null` clears it together with its profile. */
+/** Sets or, with `null`, clears one owner's or repository's login. */
 export const accountRuleChange = (
   choice: HostCredentialSettings["hosts"][string] | undefined,
   kind: "owner" | "repository",
@@ -326,18 +326,8 @@ export const accountRuleChange = (
   account: string | null,
 ): Parameters<typeof nextHostAccountChoices>[2] =>
   kind === "owner"
-    ? {
-        owners: nextAccountRules(choice?.owners, name, account),
-        ...(account === null
-          ? { ownerProfiles: nextAccountProfiles(choice?.ownerProfiles, name, null) }
-          : {}),
-      }
-    : {
-        repositories: nextAccountRules(choice?.repositories, name, account),
-        ...(account === null
-          ? { repositoryProfiles: nextAccountProfiles(choice?.repositoryProfiles, name, null) }
-          : {}),
-      };
+    ? { owners: nextAccountRules(choice?.owners, name, account) }
+    : { repositories: nextAccountRules(choice?.repositories, name, account) };
 
 /** The forge of a project's repository, when its logins can be chosen per repository. */
 export function ruledForge(identity: RepositoryIdentity | null | undefined) {
