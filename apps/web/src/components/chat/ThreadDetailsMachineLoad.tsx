@@ -215,6 +215,29 @@ function MachineLoadRows({
           </span>
         }
       />
+      {(snapshot.gpus ?? []).map((gpu, index) => (
+        <UsageRow
+          // oxlint-disable-next-line react/no-array-index-key -- Identical cards share a name, and their order is stable.
+          key={index}
+          label={gt({ context: "machine load row label" })`GPU`}
+          fill={gpu.utilization === null ? null : percentOf(gpu.utilization)}
+          tone={null}
+          muted
+          barClassName={barClassName}
+          value={gpu.utilization === null ? gt`Unavailable` : `${percentOf(gpu.utilization)}%`}
+          description={[gpu.name]}
+          tooltip={
+            <>
+              <span className="text-foreground">{gpu.name}</span>
+              {gpu.memoryUsedBytes !== undefined && gpu.memoryTotalBytes !== undefined ? (
+                <span className="text-muted-foreground">
+                  {gt`${{ used: formatBytes(gpu.memoryUsedBytes) }} / ${{ total: formatBytes(gpu.memoryTotalBytes) }} GPU memory used`}
+                </span>
+              ) : null}
+            </>
+          }
+        />
+      ))}
       <UsageRow
         label={gt({ context: "machine load row label" })`Memory`}
         fill={
@@ -268,7 +291,7 @@ function MachineLoadRows({
   );
 }
 
-/** CPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
+/** CPU, GPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
 export function ThreadDetailsMachineLoad({
   environmentId,
 }: {

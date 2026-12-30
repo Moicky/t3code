@@ -34,6 +34,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
+import { readHostGpus } from "./hostGpus.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -1387,7 +1388,18 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const { disk, disks } = yield* sampleDisks;
+    const [{ disk, disks }, gpus] = yield* Effect.all(
+      [
+        sampleDisks,
+        readHostGpus().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(HostProcess.Platform, platform),
+          Effect.provideService(HostProcess.Environment, hostEnv),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
     yield* Ref.set(lastSnapshotCpu, cpu);
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
@@ -1398,6 +1410,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
       ...(disks.length > 0 ? { disks } : {}),
+      ...(gpus.length > 0 ? { gpus } : {}),
     };
   });
 

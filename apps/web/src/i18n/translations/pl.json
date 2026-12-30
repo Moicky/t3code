@@ -5631,6 +5631,8 @@
   "a249c54a2e2de3b4": "CPU",
   "15166c1be00d83be": "Niedostępne",
   "9086c514bf648d6b": [["count", "plural", { "few": [["count"], " procesory"], "many": [["count"], " procesorów"], "one": [["count"], " procesor"], "other": [["count"], " procesora"] }]],
+  "7ed687266bb96cfc": "GPU",
+  "90c570f7cc0f773a": ["Użyto ", ["used"], " / ", ["total"], " pamięci GPU"],
   "74e11fa4858279e7": "Pamięć",
   "1c528b5b00db717f": ["Dostępne: ", ["available"]],
   "2a38ecc77815d9a8": "Agenci ciągle czekają, aż system zwolni pamięć.",

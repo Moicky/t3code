@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
+import { parseIoregGpus, parseNvidiaSmi } from "./hostGpus.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
@@ -555,6 +556,35 @@ module.exports = {
       ]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layerConfig, NodeServices.layer))),
   );
+});
+
+describe("host GPU parsers", () => {
+  it("reads NVIDIA cards with their memory, keeping one whose use is unavailable", () => {
+    expect(
+      parseNvidiaSmi(
+        "NVIDIA GeForce RTX 2070 SUPER, 48, 866, 8192\r\nTesla T4, [N/A], [N/A], [N/A]\r\n",
+      ),
+    ).toEqual([
+      {
+        name: "NVIDIA GeForce RTX 2070 SUPER",
+        utilization: 0.48,
+        memoryUsedBytes: 866 * 1024 ** 2,
+        memoryTotalBytes: 8 * GiB,
+      },
+      { name: "Tesla T4", utilization: null },
+    ]);
+  });
+
+  it("reads each Mac GPU, skipping an accelerator without statistics", () => {
+    const output = [
+      "+-o AGXAcceleratorG14X  <class AGXAcceleratorG14X, id 0x10000043f>",
+      '      "PerformanceStatistics" = {"Tiler Utilization %"=3,"Device Utilization %"=14}',
+      '      "model" = "Apple M2 Max"',
+      "+-o Other  <class Other>",
+      '      "model" = <"Idle card">',
+    ].join("\n");
+    expect(parseIoregGpus(output)).toEqual([{ name: "Apple M2 Max", utilization: 0.14 }]);
+  });
 });
 
 describe("host mount parsers", () => {
