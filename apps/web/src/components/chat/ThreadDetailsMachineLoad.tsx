@@ -15,8 +15,10 @@ import { useGT, plural, part } from "gt-react";
 import { use, useId, useState, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
 import { useEnvironmentConnected, useEnvironmentLabel } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
@@ -27,18 +29,6 @@ import { UsageRow, type UsageTone } from "./ThreadDetailsUsage";
 const IDLE_HOST_RESOURCES_ATOM = Atom.make(
   AsyncResult.initial<HostResourcesSnapshot, never>(),
 ).pipe(Atom.withLabel("thread-details:machine-load:idle"));
-
-function subscribeDocumentVisibility(onStoreChange: () => void): () => void {
-  if (typeof document === "undefined") return () => {};
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-}
-
-function readDocumentVisible(): boolean {
-  return typeof document === "undefined" || document.visibilityState !== "hidden";
-}
-
-const readServerDocumentVisible = () => true;
 
 const MACHINE_LOAD_GRID_CLASS = "grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs";
 
@@ -157,12 +147,12 @@ function DiskTooltip({
 /** The machine's current load. `sample` is null until a live one arrives. */
 function useMachineLoad(environmentId: EnvironmentId) {
   const hiddenThread = use(HiddenThreadContext);
-  const documentVisible = useSyncExternalStore(
-    subscribeDocumentVisibility,
-    readDocumentVisible,
-    readServerDocumentVisible,
+  const view = useOwnerWindow();
+  const inView = useSyncExternalStore(
+    (listener) => subscribePageInView(listener, view),
+    () => isPageInView(view),
   );
-  const pollingActive = !hiddenThread && documentVisible;
+  const pollingActive = !hiddenThread && inView;
   const result = useAtomValue(
     pollingActive
       ? serverEnvironment.liveHostResources({ environmentId, input: {} })

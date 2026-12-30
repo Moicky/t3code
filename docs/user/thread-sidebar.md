@@ -12,7 +12,7 @@ The app remembers your choices on this device. New environments appear by defaul
 
 - **Web and desktop**: **New thread** opens the project picker when you have multiple open projects (unless the sidebar is filtered to one project). `Shift`-click to start in the current project. To reuse an existing worktree, choose **New thread in this worktree** from the branch toolbar.
 - **Mobile**: **New thread** uses the current, filtered, or last-opened project. Disable **Settings → General → Use last project** to pick every time.
-- **Defaults**: New threads inherit your last model and mode unless the project sets its own model default.
+- **Defaults**: New threads inherit your last mode. See [how T3 Code chooses the model](composer.md#custom-models-and-defaults).
 
 ### Start without a project
 
@@ -74,9 +74,9 @@ While the setting is off for a machine, its threads list as normal threads on ev
 
 Mobile cannot drag threads or add several selected threads to a group; use web or desktop for those. Threads on a machine with an older server cannot join a group until you update it. Rename and ungroup do not reach archived threads, or older settled threads this device has not loaded.
 
-### Group threads by project (beta)
+### Group threads by project
 
-Enable **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile (per device) to group threads into collapsible project folders. Pinned threads stay at the top of their project's folder with a star; Snoozed and Settled stay below the folders. In this mode, there is no Working section. A folder lists its other threads by your latest message, newest first, or where you last moved a thread. On web and desktop, drag a thread within its folder to move it; it stays there until you send it a message, which brings it back above the other unpinned threads. Pinned threads can be dragged only among themselves, and keep their order. Drop a thread on another project's folder to open **Move to project…** with that project first, or on the composer to reference it.
+Enable **Settings → General → Boring sidebar (group by project)** on web, desktop, or mobile (per device) to group threads into collapsible project folders. Pinned threads stay at the top of their project's folder with a star; Snoozed and Settled stay below the folders. In this mode, there is no Working section. A folder lists its other threads by your latest message, newest first, or where you last moved a thread. On web and desktop, drag a thread within its folder to move it; it stays there until you send it a message, which brings it back above the other unpinned threads. Pinned threads can be dragged only among themselves, and keep their order. Drop a thread on another project's folder to open **Move to project…** with that project first, or on the composer to reference it.
 
 On web and desktop, drag a project heading onto another heading to move the folder and its threads there. This sets **Settings → General → Project order** to **Manual**. Pinned projects stay above unpinned projects.
 
@@ -92,7 +92,7 @@ On web and desktop, drag a project heading onto another heading to move the fold
 
 ### Settlement rules and hooks
 
-- **Automatic settlement** runs even while your apps are closed. By default, the server settles a thread after 7 days of inactivity or when [its PR](#link-a-pull-request) merges or closes. Active work, pending questions or approvals, and background work the agent is waiting for block automatic settlement. Configure rules in **Settings → Threads** (per environment or **All environments**), including **Keep threads with a PR**. When an agent merges a PR or is woken by its merge or close, it can keep the thread open if work or a question for you is left.
+- **Automatic settlement** runs even while your apps are closed. By default, the server settles a thread after 7 days of inactivity or when [its PR](#link-a-pull-request) merges or closes. Active work, pending questions or approvals, and background work the agent is waiting for block automatic settlement. Configure rules in **Settings → Threads** (per environment or **All environments**), including **Keep threads with a PR**. You can ask an agent to merge a PR and keep the thread open. With the built-in merge tool, that PR stays linked and its merge cannot settle the thread, even after a later wake. The inactivity rule still applies.
 - **Per-thread override**: Click the thread's title above the chat → **Auto-settle behavior → Never** to exempt a single thread.
 - **Drag-to-settle** (web/desktop): Press and drag down/up from a thread's **Settle**, **Un-settle**, or **Wake** button to act on a contiguous range (`Esc` cancels).
 - **Offline settle/snooze**: Queues locally (**Pending** / **Waiting to sync**) and syncs on reconnect; remote changes take precedence if the thread changed in the meantime.
